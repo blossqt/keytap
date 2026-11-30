@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter
 from PySide6.QtWidgets import QWidget
 
 from . import icons, suitesettings, theme
@@ -26,7 +26,7 @@ class Toast(QWidget):
                          | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        theme.frost(self)
+        theme.frost(self, own_words=True)      # its words change colour to read over what is behind
         self.setMouseTracking(True)
         self.resize(WIDTH + 2 * SHADOW, HEIGHT + 2 * SHADOW)
         self.title, self.detail, self.error, self.action = title, detail, error, action
@@ -101,28 +101,33 @@ class Toast(QWidget):
         p.drawPixmap(int(card.left() + 14), int(card.top() + 14), icons.render_app_icon(20))
         left, width = card.left() + 44, card.width() - 44 - 40
         p.setFont(theme.font(9.5, QFont.DemiBold))
-        p.setPen(c.error if self.error else c.text)
+        title_rect = QRectF(left, card.top() + 10, width, 22)
+        w = theme.words(p, title_rect)
+        error = QColor('#ff8a80' if w.light else '#c62828')       # the suite's red, light or dark
         metrics = QFontMetrics(p.font())
-        theme.draw_line(p, QRectF(left, card.top() + 10, width, 22), Qt.AlignVCenter,
-                   metrics.elidedText(self.title, Qt.ElideRight, int(width)))
+        theme.draw_words(p, title_rect, Qt.AlignVCenter, metrics.elidedText(self.title, Qt.ElideRight, int(width)),
+                         error if self.error else w.text, w)
         p.setFont(theme.font(9))
-        p.setPen(c.dim)
         metrics = QFontMetrics(p.font())
         detail_w = width + 30 if not self.action else width - 96
-        p.drawText(QRectF(left, card.top() + 32, detail_w, 34), Qt.AlignTop | Qt.TextWordWrap,
+        detail_rect = QRectF(left, card.top() + 32, detail_w, 34)
+        dw = theme.words(p, detail_rect)
+        p.setPen(dw.dim)
+        p.drawText(detail_rect, Qt.AlignTop | Qt.TextWordWrap,
                    self.detail if metrics.horizontalAdvance(self.detail) < detail_w * 2 - 20
                    else metrics.elidedText(self.detail, Qt.ElideRight, int(detail_w * 2 - 20)))
 
         if self.action:
             p.setPen(Qt.NoPen)
-            p.setBrush(c.selected if self._hover == 'action' else c.chip)
+            aw = theme.words(p, self._action_rect)
+            p.setBrush(c.selected if self._hover == 'action' else aw.chip)
             p.drawRoundedRect(self._action_rect, 7, 7)
             p.setFont(theme.font(9, QFont.DemiBold))
-            p.setPen(c.selected_text if self._hover == 'action' else c.text)
+            p.setPen(c.selected_text if self._hover == 'action' else aw.text)
             p.drawText(self._action_rect, Qt.AlignCenter, self.action[0])
 
         p.drawPixmap(self._close_rect.adjusted(4, 4, -4, -4).toRect(),
-                     icons.glyph('close_x', c.text if self._hover == 'close' else c.dim, 14, 2))
+                     icons.glyph('close_x', w.text if self._hover == 'close' else w.dim, 14, 2))
         p.end()
 
 
