@@ -35,7 +35,7 @@ class InlineMenu(QWidget):
                          | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        theme.frost(self)
+        theme.frost(self, own_words=True)      # its words change colour to read over what is behind
         self.setMouseTracking(True)
         self.field = None
         self.program = ''
@@ -164,12 +164,12 @@ class InlineMenu(QWidget):
 
         p.drawPixmap(int(card.left() + 12), int(card.top() + 8), icons.render_app_icon(16))
         p.setFont(theme.font(9, QFont.DemiBold))
-        p.setPen(c.dim)
+        head = QRectF(card.left() + 34, card.top() + 4, card.width() - 34, 24)
+        w = theme.words(p, head)
         what = 'password' if self.field and self.field.kind == 'password' else 'login'
-        theme.draw_line(p, QRectF(card.left() + 34, card.top() + 4, card.width() - 70, 24), Qt.AlignVCenter,
-                   f'Keytap  ·  fill this {what}')
+        theme.draw_words(p, head.adjusted(0, 0, -36, 0), Qt.AlignVCenter, f'Keytap  ·  fill this {what}', w.dim, w)
         p.drawPixmap(self._close_rect().adjusted(4, 4, -4, -4).toRect(),
-                     icons.glyph('close_x', c.text if self._hover == 'close' else c.dim, 14, 2))
+                     icons.glyph('close_x', w.text if self._hover == 'close' else w.dim, 14, 2))
 
         for index, (kind, login, title, detail, tag) in enumerate(self._rows):
             rect = self._row_rect(index)
@@ -178,7 +178,9 @@ class InlineMenu(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(c.selected)
                 p.drawRoundedRect(rect, 8, 8)
-            text, dim = (c.selected_text, c.selected_text) if hovered else (c.text, c.dim)
+            w = theme.words(p, rect)
+            text, dim = (c.selected_text, c.selected_text) if hovered else (w.text, w.dim)
+            halo = None if hovered else w
             left, right = rect.left() + 10, rect.right() - 10
             if kind != 'login':
                 p.drawPixmap(int(left), int(rect.center().y() - 8),
@@ -189,23 +191,22 @@ class InlineMenu(QWidget):
                 width = QFontMetrics(p.font()).horizontalAdvance(tag) + 12
                 chip = QRectF(right - width, rect.center().y() - 9, width, 18)
                 p.setPen(Qt.NoPen)
-                p.setBrush(c.chip if not hovered else QColor(255, 255, 255, 50))
+                p.setBrush(w.chip if not hovered else QColor(255, 255, 255, 50))
                 p.drawRoundedRect(chip, 9, 9)
-                p.setPen(text)
-                p.drawText(chip, Qt.AlignCenter, tag)
+                theme.draw_words(p, chip, Qt.AlignHCenter, tag, text, halo)
                 right = chip.left() - 6
             width = int(max(20, right - left))
             p.setFont(theme.font(9.5, QFont.DemiBold))
-            p.setPen(text)
-            theme.draw_line(p, QRectF(left, rect.top() + (4 if detail else 0), width, 18 if detail else ROW),
-                       Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(title, Qt.ElideRight, width))
+            theme.draw_words(p, QRectF(left, rect.top() + (4 if detail else 0), width, 18 if detail else ROW),
+                             Qt.AlignVCenter, QFontMetrics(p.font()).elidedText(title, Qt.ElideRight, width),
+                             text, halo)
             if detail:
                 p.setFont(theme.font(9))
-                p.setPen(dim)
-                theme.draw_line(p, QRectF(left, rect.top() + 21, width, 16), Qt.AlignVCenter,
-                           QFontMetrics(p.font()).elidedText(detail, Qt.ElideRight, width))
+                theme.draw_words(p, QRectF(left, rect.top() + 21, width, 16), Qt.AlignVCenter,
+                                 QFontMetrics(p.font()).elidedText(detail, Qt.ElideRight, width), dim, halo)
 
         p.setFont(theme.font(9))
-        p.setPen(c.text if self._hover == 'mute' else c.dim)
-        theme.draw_line(p, self._mute_rect(), Qt.AlignVCenter, f'Do not show in {self.program}')
+        w = theme.words(p, self._mute_rect())
+        theme.draw_words(p, self._mute_rect(), Qt.AlignVCenter, f'Do not show in {self.program}',
+                         w.text if self._hover == 'mute' else w.dim, w)
         p.end()
