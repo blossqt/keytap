@@ -32,7 +32,7 @@ ACTIONS = (
 
 class _Delegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
-        return QSize(option.rect.width(), ROW_HEIGHT)
+        return QSize(0, ROW_HEIGHT)          # as wide as the list is now (vault_window._ItemDelegate)
 
     def paint(self, painter, option, index):
         login, strength = index.data(Qt.UserRole)
@@ -106,6 +106,7 @@ class Picker(Card):
         self.list.setFixedHeight(ROW_HEIGHT * VISIBLE_ROWS + 4)
         self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list.setResizeMode(QListWidget.Adjust)
         self.list.setFocusPolicy(Qt.NoFocus)
         self.list.itemDoubleClicked.connect(lambda item: self._choose('all'))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)

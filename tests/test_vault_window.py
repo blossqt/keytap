@@ -72,6 +72,20 @@ class VaultWindowTest(unittest.TestCase):
         self.window.filters.setCurrentRow(1)                 # Favourites
         self.assertEqual(self.names(), ['store.steampowered.com'])
 
+    def test_rows_fit_the_list_as_it_narrows(self):
+        """A row was as wide as the list first measured, so a narrower list (or its scroll bar
+        coming) left rows running under the bar, names cut off unshortened (2026-11-30)."""
+        self.window.resize(1200, 600)
+        self.window.show()
+        app.processEvents()
+        self.window.resize(820, 600)
+        app.processEvents()
+        viewport = self.window.list.viewport().width()
+        for row in range(self.window.list.count()):
+            rect = self.window.list.visualRect(self.window.list.model_.index(row, 0))
+            self.assertLessEqual(rect.right(), viewport, f'row {row} runs past the list')
+        self.assertEqual(self.window.list.horizontalScrollBar().maximum(), 0, 'nothing to scroll sideways')
+
     def test_search_matches_name_username_and_website(self):
         self.window.search.setText('steam')
         self.assertEqual(self.names(), ['Steam Community', 'store.steampowered.com'])

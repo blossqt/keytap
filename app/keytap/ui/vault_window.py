@@ -312,7 +312,10 @@ class _ItemList(QListView):
 
 class _ItemDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
-        return QSize(option.rect.width(), ROW_HEIGHT)
+        # No width of its own: the list lays each row across the room it has now. Taking the width
+        # it was first measured at, rows stayed that wide once the list narrowed or its scroll bar
+        # came, and ran under the bar with their names cut off unshortened (2026-11-30).
+        return QSize(0, ROW_HEIGHT)
 
     def paint(self, painter, option, index):
         item = index.data(Qt.UserRole)
@@ -1200,6 +1203,8 @@ class VaultWindow(QWidget):
         self.list.setMouseTracking(True)
         self.list.setUniformItemSizes(True)
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)     # rows fit its width (_ItemDelegate)
+        self.list.setResizeMode(QListView.Adjust)
         self.list.currentItemChanged.connect(lambda *_: self._show_current())
         self.list.doubleClicked.connect(lambda _: self._on_current('edit'))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
