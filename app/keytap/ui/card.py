@@ -37,6 +37,24 @@ def to_physical(point: QPoint) -> tuple[int, int]:
             geometry.y() + round((point.y() - geometry.y()) * ratio))
 
 
+def place(window: QWidget, geometry: QRect, screen=None) -> None:
+    """Put a window at geometry (Qt's logical pixels), drawn at the scale of the screen it lands on.
+
+    A window that last showed on a screen at another scale (H's second display is at 125%, the
+    main one at 100%) kept that scale when it was sized there and only then moved: its words and
+    rows came out zoomed, cut off at its edge (Keytap's fill pop-up, 0.2.61). So the window is
+    taken to its new screen first, then sized and moved there in one step.
+    """
+    screen = screen or QGuiApplication.screenAt(geometry.center()) or QGuiApplication.primaryScreen()
+    window.winId()                                  # its native window, so it has a screen to change
+    handle = window.windowHandle()
+    if handle is not None and handle.screen() is not screen:
+        if window.isVisible():
+            window.hide()                           # moved while hidden: no frame at the old scale
+        handle.setScreen(screen)
+    window.setGeometry(geometry)
+
+
 class Card(QWidget):
     """A rounded card with a soft shadow, in front of everything, taking the keyboard."""
     closed = Signal()
@@ -92,7 +110,7 @@ class Card(QWidget):
         y = anchor.top() + max(40, (anchor.height() - self.height()) // 3)
         x = max(area.left() - SHADOW, min(x, area.right() - self.width() + SHADOW))
         y = max(area.top() - SHADOW, min(y, area.bottom() - self.height() + SHADOW))
-        self.move(x, y)
+        place(self, QRect(x, y, self.width(), self.height()), screen)
         self.show()
         self.raise_()
         self.activateWindow()
