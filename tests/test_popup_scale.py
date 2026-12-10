@@ -16,7 +16,7 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'app'))
 
-from PySide6.QtCore import QPoint, QRect  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QWidget  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -71,7 +71,8 @@ class PopupScaleTests(unittest.TestCase):
                     self.check_true_to(menu, screen)
                     self.assertGreaterEqual(menu.width(), 290)
                     self.assertTrue(screen.availableGeometry().contains(menu.geometry().center()))
-            menu.hide()
+                menu.hide()             # as it is between boxes: Esc, a click elsewhere, the box left
+                settle()
             for screen in tour():           # and moved while it is still up, box to box
                 menu.present(field_on(screen), [], 'account.example.com', 'Browser')
                 settle()
@@ -83,7 +84,7 @@ class PopupScaleTests(unittest.TestCase):
             settle()
 
     def test_place_on_every_screen(self):
-        window = QWidget(None)
+        window = QWidget(None, Qt.FramelessWindowHint | Qt.Tool)     # no border to measure
         window.resize(320, 200)
         try:
             for screen in tour():
@@ -94,6 +95,8 @@ class PopupScaleTests(unittest.TestCase):
                 with self.subTest(screen=screen.name()):
                     self.check_true_to(window, screen)
                     self.assertEqual((window.width(), window.height()), (320, 200))
+                window.hide()           # moved while hidden next time, as the pop-up is
+                settle()
         finally:
             window.hide()
             window.deleteLater()

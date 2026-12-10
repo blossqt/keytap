@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QWidget
 
 from ..matching import JUST, LINKED, PAGE, URI
 from . import icons, theme
-from .card import place, to_logical, to_physical
+from .card import place as place_window, to_logical, to_physical
 
 SHADOW = 0 if theme.glass_on() else 12       # on glass, Windows draws the shadow
 HEADER = 30
@@ -73,7 +73,7 @@ class InlineMenu(QWidget):
             y = box.top() - 4 - height + SHADOW
         x = max(area.left() - SHADOW, min(x, area.right() - width + SHADOW))
         y = max(area.top() - SHADOW, min(y, area.bottom() - height + SHADOW))
-        place(self, QRect(x, y, width, height), screen)
+        place_window(self, QRect(x, y, width, height), screen)
         self.update()
         self.show()
         self.raise_()
