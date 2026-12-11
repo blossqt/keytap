@@ -12,6 +12,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'app'))
@@ -100,6 +101,33 @@ class PopupScaleTests(unittest.TestCase):
         finally:
             window.hide()
             window.deleteLater()
+            settle()
+
+    def test_stale_scale_is_made_afresh(self):
+        """A pop-up Qt draws at another scale than Windows gives its screen (a Keytap running for
+        days, 2026-12-11) gets a new native window, and still shows, painted, where it should."""
+        menu = InlineMenu()
+        screen = app.screens()[0]
+        try:
+            menu.present(field_on(screen), [], 'account.example.com', 'Browser')
+            settle()
+            before = int(menu.winId())
+            real = card._scale_at
+            calls = []
+
+            def stale_once(geometry):
+                calls.append(geometry)
+                return menu.devicePixelRatioF() + 0.25 if len(calls) == 1 else real(geometry)
+            with mock.patch.object(card, '_scale_at', stale_once):
+                menu.present(field_on(screen), [], 'account.example.com', 'Browser')
+                settle()
+            self.assertNotEqual(int(menu.winId()), before, 'a new native window')
+            self.assertTrue(menu.isVisible())
+            self.check_true_to(menu, screen)
+            self.assertFalse(menu.grab().isNull())
+        finally:
+            menu.hide()
+            menu.deleteLater()
             settle()
 
 

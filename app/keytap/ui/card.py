@@ -40,10 +40,13 @@ def to_physical(point: QPoint) -> tuple[int, int]:
 def place(window: QWidget, geometry: QRect, screen=None) -> None:
     """Put a window at geometry (Qt's logical pixels), drawn at the scale of the screen it lands on.
 
-    A window that last showed on a screen at another scale (H's second display is at 125%, the
-    main one at 100%) kept that scale when it was sized there and only then moved: its words and
-    rows came out zoomed, cut off at its edge (Keytap's fill pop-up, 0.2.61). So the window is
-    taken to its new screen first, then sized and moved there in one step.
+    The fill pop-up is one window, kept for as long as Keytap runs. In a Keytap that had been
+    running for days (0.2.61, H's PC, 2026-12-11) it came out zoomed on the 100% screen: Windows
+    had it at 100% but Qt drew it at the 125% of H's second screen, so its words and rows were
+    bigger and cut off at its right edge. A fresh Keytap never does it, so whatever left it stale
+    (sleep, a screen coming and going, a move while hidden), the window is checked against the
+    scale Windows gives the place it is going to, every time it is placed, and made afresh when
+    the two differ.
     """
     screen = screen or QGuiApplication.screenAt(geometry.center()) or QGuiApplication.primaryScreen()
     window.winId()                                  # its native window, so it has a screen to change
@@ -53,6 +56,25 @@ def place(window: QWidget, geometry: QRect, screen=None) -> None:
             window.hide()                           # moved while hidden: no frame at the old scale
         handle.setScreen(screen)
     window.setGeometry(geometry)
+    scale = _scale_at(geometry)
+    if scale is not None and abs(window.devicePixelRatioF() - scale) > 0.01:
+        visible = window.isVisible()
+        window.hide()
+        window.destroy()                            # its native window, with the stale scale
+        window.winId()                              # a new one, which asks Windows its scale
+        handle = window.windowHandle()
+        if handle is not None:
+            handle.setScreen(screen)
+        window.setGeometry(geometry)
+        if visible:
+            window.show()
+
+
+def _scale_at(geometry: QRect) -> float | None:
+    """The scale Windows gives the monitor a rectangle in Qt's logical pixels is on."""
+    left, top = to_physical(geometry.topLeft())
+    right, bottom = to_physical(geometry.bottomRight())
+    return win32.screen_scale(left, top, right + 1, bottom + 1)
 
 
 class Card(QWidget):
