@@ -21,6 +21,8 @@ DWORD = wintypes.DWORD
 WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, HWND, wintypes.LPARAM)
 
 user32.GetForegroundWindow.restype = HWND
+user32.MonitorFromRect.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+user32.MonitorFromRect.restype = ctypes.c_void_p
 user32.GetWindowTextLengthW.argtypes = [HWND]
 user32.GetWindowTextLengthW.restype = ctypes.c_int
 user32.GetWindowTextW.argtypes = [HWND, wintypes.LPWSTR, ctypes.c_int]
@@ -224,6 +226,20 @@ def window_rect(hwnd) -> tuple[int, int, int, int] | None:
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return None
     return rect.left, rect.top, rect.right, rect.bottom
+
+
+def screen_scale(left: int, top: int, right: int, bottom: int) -> float | None:
+    """How much Windows scales the monitor that holds most of a rectangle (in its own pixels):
+    1.25 at 125%. None if Windows can't say."""
+    try:
+        rect = wintypes.RECT(left, top, right, bottom)
+        monitor = user32.MonitorFromRect(ctypes.byref(rect), 2)        # MONITOR_DEFAULTTONEAREST
+        dpi_x, dpi_y = wintypes.UINT(), wintypes.UINT()
+        if ctypes.windll.shcore.GetDpiForMonitor(monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)):
+            return None
+        return dpi_x.value / 96
+    except (OSError, AttributeError, ValueError):
+        return None
 
 
 def set_foreground(hwnd) -> bool:
