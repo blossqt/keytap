@@ -1481,7 +1481,9 @@ def self_test(argv: list[str]) -> int:
         from . import generator, sshkey
         from .ui.editor import ItemEditor
         ItemEditor(sample_controller(sample), items.blank(items.LOGIN, 'Example')).grab()
-        if len(generator.passphrase().split('-')) != 6 or not sshkey.new_key()['keyFingerprint']:
+        # Counted between spaces: four of the EFF words have a hyphen in them (t-shirt, yo-yo), so
+        # split on Bitwarden's '-' about 1 build in 300 failed here (0.2.62's first try).
+        if len(generator.passphrase({'separator': ' '}).split(' ')) != 6 or not sshkey.new_key()['keyFingerprint']:
             raise RuntimeError('the generator is broken')
         problem = focus.probe()
         if problem:
