@@ -5,8 +5,6 @@ from __future__ import annotations
 import ctypes
 import os
 import subprocess
-import sys
-import winreg
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -348,51 +346,34 @@ def open_console(command_line: str, env: dict[str, str]) -> subprocess.Popen:
 
 # --------------------------------------------------------------------------- start with Windows
 
-_RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
-_RUN_NAME = 'Keytap'
-
-
-def launch_command() -> str:
-    """How Windows starts Keytap at sign-in: --startup, so it stays in the background."""
-    if getattr(sys, 'frozen', False):
-        return f'"{sys.executable}" --startup'
-    pythonw = Path(sys.executable).with_name('pythonw.exe')
-    main = Path(__file__).resolve().parents[1] / 'main.py'
-    return f'"{pythonw}" "{main}" --startup'
+# Through suitestart: a sign-in task, which Windows starts at once, not the Run key's slow queue.
+_ARGS = ('--startup',)
 
 
 def starts_with_windows() -> bool:
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
-            winreg.QueryValueEx(key, _RUN_NAME)
-            return True
-    except OSError:
-        return False
-
-
-def refresh_start_with_windows() -> None:
-    """Keep the sign-in entry pointing at this copy, as it starts now - an entry made by an
-    older Keytap, without --startup, would open the vault window at every sign-in."""
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
-            current, _ = winreg.QueryValueEx(key, _RUN_NAME)
-    except OSError:
-        return
-    # Only this copy's own entry: one pointing at another copy of Keytap is left be.
-    mine = f'"{sys.executable}"'.lower()
-    if getattr(sys, 'frozen', False) and current.lower().startswith(mine) and current != launch_command():
-        set_start_with_windows(True)
+    from . import suitestart
+    return suitestart.is_on('Keytap')
 
 
 def set_start_with_windows(enabled: bool) -> None:
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
-        if enabled:
-            winreg.SetValueEx(key, _RUN_NAME, 0, winreg.REG_SZ, launch_command())
-        else:
-            try:
-                winreg.DeleteValue(key, _RUN_NAME)
-            except FileNotFoundError:
-                pass
+    from . import suitestart
+    suitestart.set_on('Keytap', enabled, _ARGS)
+
+
+def refresh_start_with_windows() -> None:
+    """At each start, on a thread of its own: an old Run entry of this copy becomes a sign-in task, and
+    one made by an older Keytap without --startup (which would open the vault at sign-in) gains it."""
+    import threading
+
+    from . import suitestart
+
+    def refresh():
+        try:
+            suitestart.refresh('Keytap', _ARGS)
+        except Exception:  # noqa: BLE001 - the entry it was still starts it
+            import traceback
+            traceback.print_exc()
+    threading.Thread(target=refresh, name='keytap-sign-in', daemon=True).start()
 
 
 def watch_session(hwnd) -> bool:
