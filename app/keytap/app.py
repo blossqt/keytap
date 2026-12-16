@@ -120,6 +120,7 @@ class Controller(QObject):
 
         self.inline = InlineMenu()
         self.inline.chosen.connect(self._inline_chosen)
+        self.inline.acted.connect(self._inline_acted)
         self.inline.search.connect(self._inline_search)
         self.inline.unlock.connect(self._inline_unlock)
         self.inline.mute.connect(self._inline_mute)
@@ -1119,6 +1120,17 @@ class Controller(QObject):
         self._hide_inline()
         if field is not None:
             self.fields.hold(field.window, lambda: self.use(login, 'inline', field.window))
+
+    def _inline_acted(self, login: Login, what: str) -> None:
+        """From a login's right-click menu: fill one part of it, or copy one."""
+        field = self.inline.field
+        self._hide_inline()
+        if field is None:
+            return
+        if what in _COPY_LABELS:
+            self.use(login, what, field.window)       # the keyboard stays where it is
+        else:
+            self.fields.hold(field.window, lambda: self.use(login, what, field.window))
 
     def _inline_search(self) -> None:
         field = self.inline.field
