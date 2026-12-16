@@ -168,7 +168,7 @@ class HoldsTests(unittest.TestCase):
     """Whether a box took what was set or typed into it, as it says."""
 
     @staticmethod
-    def holds(framework, reads, value='hunter2', password=True):
+    def holds(framework, reads, value='hunter2', password=True, typed=False):
         element = SimpleNamespace(CurrentFrameworkId=framework)
 
         class Pattern:
@@ -177,7 +177,7 @@ class HoldsTests(unittest.TestCase):
                 if isinstance(reads, Exception):
                     raise reads
                 return reads
-        return filling.holds(element, Pattern(), value, password, seconds=0.05)
+        return filling.holds(element, Pattern(), value, password, seconds=0.05, typed=typed)
 
     def test_a_web_pages_password_box_says_its_dots(self):
         self.assertTrue(self.holds('Chrome', '•' * 7))
@@ -189,6 +189,15 @@ class HoldsTests(unittest.TestCase):
         self.assertTrue(self.holds('Win32', ''), "Windows' own reads empty, whatever it holds")
         self.assertTrue(self.holds('WPF', OSError('not to be read')))
         self.assertTrue(self.holds('XAML', ''))
+        self.assertTrue(self.holds('', ''), 'no framework given')
+
+    def test_an_empty_password_box_elsewhere_did_not_take_a_set_value(self):
+        self.assertFalse(self.holds('AccessKit', ''), "Discord's: set, and still empty")
+        self.assertTrue(self.holds('AccessKit', '•' * 7))
+        self.assertFalse(self.holds('AccessKit', '', typed=True), "Discord's says its dots once typed")
+        self.assertTrue(self.holds('Electron?', '', typed=True), 'one not known: typed into, it may never say')
+        self.assertFalse(self.holds('Electron?', ''), 'but a set value it would have shown')
+        self.assertFalse(self.holds('Chrome', '', typed=True), 'Chromium says its dots once typed')
 
     def test_a_text_box_says_what_it_holds(self):
         self.assertTrue(self.holds('Chrome', 'me@example.com', 'me@example.com', password=False))
@@ -252,6 +261,24 @@ class KeyInTests(unittest.TestCase):
         automation, element, state = self.box('Win32', opens_on_enter=True, reads_empty=True)
         self.assertTrue(self.key_in(automation, element), "Windows' own password box: taken at its word")
         self.assertNotIn(filling.VK_RETURN, state.pressed)
+
+    def test_a_password_box_that_ignores_a_set_value_is_typed_into(self):
+        """Discord's (AccessKit): SetValue raises nothing and the box stays empty."""
+        automation, element, state = self.box('AccessKit')
+        state.open = False          # a set value never lands; typed keys do
+        state_keys = state
+
+        def type_steps(steps, pid, **kwargs):
+            for kind, value in steps:
+                state_keys.pressed.append(value if kind == 'key' else kind)
+                if kind == 'text':
+                    state_keys.value = value
+            return typer.DONE
+        with mock.patch.object(typer, 'type_steps', type_steps):
+            self.assertFalse(filling.put(element, 'hunter2', True), 'not taken when set')
+            self.assertTrue(self.key_in(automation, element))
+        self.assertEqual(state.value, 'hunter2')
+        self.assertNotIn(filling.VK_RETURN, state.pressed, 'no Enter: the typing landed')
 
     def test_a_box_that_takes_nothing(self):
         automation, element, state = self.box(opens_on_enter=True, takes_keys=False)

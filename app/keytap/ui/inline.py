@@ -2,13 +2,15 @@
 
 It never takes the keyboard: the cursor stays in the box, so clicking a login
 types straight into it. Esc, clicking elsewhere or leaving the box hides it.
+Right-clicking a login gives the rest: fill just one part of it, or copy a part
+(for a box that won't be filled, so it can be pasted in by hand).
 """
 
 from __future__ import annotations
 
 from PySide6.QtCore import QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QMenu, QWidget
 
 from ..matching import JUST, LINKED, PAGE, URI
 from . import icons, theme
@@ -21,10 +23,22 @@ FOOTER = 28
 MIN_WIDTH, MAX_WIDTH = 290, 380
 MAX_LOGINS = 6
 _TAGS = {JUST: 'Just used', LINKED: 'Always', URI: 'Matches', PAGE: 'Matches'}
+# A login's right-click menu: (action for the app's use(), label, part of the login it needs).
+ACTIONS = (
+    ('inline', 'Fill it in', ''),
+    ('username', 'Fill the username', 'username'),
+    ('password', 'Fill the password', 'password'),
+    ('totp', 'Fill the verification code', 'totp'),
+    (None, None, None),
+    ('copy_username', 'Copy the username', 'username'),
+    ('copy_password', 'Copy the password', 'password'),
+    ('copy_totp', 'Copy the verification code', 'totp'),
+)
 
 
 class InlineMenu(QWidget):
     chosen = Signal(object)     # a Login
+    acted = Signal(object, str)     # a Login, and one of ACTIONS' actions, from its right-click menu
     search = Signal()
     unlock = Signal()
     mute = Signal()
@@ -41,6 +55,8 @@ class InlineMenu(QWidget):
         self.program = ''
         self._rows: list[tuple[str, object, str, str, str]] = []    # (kind, login, title, detail, tag)
         self._hover: object = None
+        self._menu_row: int | None = None     # the login whose right-click menu is open
+        self._menu: QMenu | None = None
 
     # ------------------------------------------------------------------ showing
 
@@ -60,6 +76,8 @@ class InlineMenu(QWidget):
             self._rows.append(('search', None, 'Search your vault…' if matches else 'Choose a login…',
                                detail, ''))
         self._hover = None
+        if self._menu is not None:
+            self._menu.close()
 
         left, top, right, bottom = field.rect
         box = QRect(to_logical(left, top), to_logical(right, bottom))
@@ -82,6 +100,13 @@ class InlineMenu(QWidget):
         return {'visible': self.isVisible(), 'kind': self.field.kind if self.field else '',
                 'page': self.field.page if self.field else '',
                 'rows': [title for _, _, title, _, _ in self._rows]}
+
+    def menu_actions(self, index: int) -> list[tuple[str, bool]]:
+        """A login row's right-click menu, as (action, can be used) (for tests)."""
+        kind, login, *_ = self._rows[index]
+        if kind != 'login':
+            return []
+        return [(action, _has(login, part)) for action, _, part in ACTIONS if action]
 
     def row_point(self, index: int) -> tuple[int, int]:
         """The middle of a row, in physical screen pixels (for tests)."""
@@ -146,6 +171,33 @@ class InlineMenu(QWidget):
             else:
                 self.unlock.emit()
 
+    def hideEvent(self, event):
+        if self._menu is not None:
+            self._menu.close()
+        super().hideEvent(event)
+
+    def contextMenuEvent(self, event):
+        hit = self._hit(event.pos())
+        if not isinstance(hit, int) or self._rows[hit][0] != 'login':
+            return
+        login = self._rows[hit][1]
+        menu = QMenu(self)
+        menu.setWindowFlag(Qt.WindowStaysOnTopHint, True)      # over this pop-up, itself on top
+        for action, label, part in ACTIONS:
+            if action is None:
+                menu.addSeparator()
+                continue
+            entry = menu.addAction(label, lambda a=action: self.acted.emit(login, a))
+            entry.setEnabled(_has(login, part))
+        self._menu, self._menu_row = menu, hit
+        self.update()
+        try:
+            menu.exec(event.globalPos())
+        finally:
+            self._menu, self._menu_row = None, None
+            menu.deleteLater()
+            self.update()
+
     # ------------------------------------------------------------------ painting
 
     def paintEvent(self, event):
@@ -172,7 +224,7 @@ class InlineMenu(QWidget):
 
         for index, (kind, login, title, detail, tag) in enumerate(self._rows):
             rect = self._row_rect(index)
-            hovered = self._hover == index
+            hovered = self._hover == index or self._menu_row == index
             if hovered:
                 p.setPen(Qt.NoPen)
                 p.setBrush(c.selected)
@@ -209,3 +261,8 @@ class InlineMenu(QWidget):
         theme.draw_words(p, self._mute_rect(), Qt.AlignVCenter, f'Do not show in {self.program}',
                          w.text if self._hover == 'mute' else w.dim, w)
         p.end()
+
+
+def _has(login, part: str) -> bool:
+    """Whether a login has this part to fill or copy ('' - the whole login - it always has)."""
+    return not part or bool(getattr(login, part, ''))
