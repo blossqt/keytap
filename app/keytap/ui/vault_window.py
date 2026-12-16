@@ -367,8 +367,11 @@ class _Field(QWidget):
         row.setSpacing(4)
         text = QVBoxLayout()
         text.setSpacing(4)                          # its name and value: a pair (the value trims its room)
-        text.addWidget(_label(label, theme.TYPE['caption'], role='dim'))
+        name = _label(label, theme.TYPE['caption'], role='dim')
+        name.setObjectName('name')                  # a pair with its value: the buttons are centred
+        text.addWidget(name)                        # on the two (suitesettings.misaligned)
         self.value = _Text('', _mono(10.5) if mono else None, trim=True)
+        self.value.setObjectName('about')
         self.value.setToolTip(tip)
         text.addWidget(self.value)
         row.addLayout(text, 1)
@@ -1103,18 +1106,26 @@ class VaultWindow(QWidget):
         bar = QWidget()
         bar.setObjectName('header')
         bar.setAttribute(Qt.WA_StyledBackground)
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(20, 12, 12, 12)
+        column = QVBoxLayout(bar)
+        column.setContentsMargins(20, 12, 12, 12)
+        column.setSpacing(16)                       # a serif title and the line under it: 16, as everywhere
+        row = QHBoxLayout()
         row.setSpacing(12)
         logo = QLabel()
         logo.setPixmap(icons.render_app_icon(30))
         row.addWidget(logo)
-        names = QVBoxLayout()
-        names.setSpacing(16)                        # a serif title and the line under it: 16, as everywhere
-        names.addWidget(_serif('Keytap', 17))
+        # The title is centred on the logo (and the buttons), on one row; the account goes under
+        # the title, not beside the logo: the user, 2026-12-16, "why is the keytap title so high
+        # and not centered relative to the logo" (a title and its line, centred as a pair on the
+        # logo, put the title well above it). Both fill their row, so each is centred by its letters.
+        row.addWidget(_serif('Keytap', 17), 1)
+        column.addLayout(row)
+        under = QHBoxLayout()
+        under.setSpacing(0)
+        under.addSpacing(logo.sizeHint().width() + row.spacing())     # starts under the title
         self.account = _label('', 9, role='dim')
-        names.addWidget(self.account)
-        row.addLayout(names, 1)
+        under.addWidget(self.account, 1)
+        column.addLayout(under)
 
         self.new_button = QPushButton('New')
         self.new_button.setProperty('role', 'primary')

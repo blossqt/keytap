@@ -167,6 +167,19 @@ class VaultWindowTest(unittest.TestCase):
             self.assertNotIn(login.password, everything)
         self.assertIn('Signed in as someone@example.com', everything)
 
+    def test_text_is_centred_on_what_is_beside_it(self):
+        """The title sat 17 px above the logo beside it, centred as a pair with the account under
+        it (the user, 2026-12-16: "why is the keytap title so high and not centered relative to
+        the logo"): every line, the title included, is centred on its logo, button or box."""
+        from keytap.ui import suitesettings
+        self.window.resize(900, 600)
+        self.window.show()
+        app.processEvents()
+        self.assertEqual(suitesettings.misaligned(self.window), [])
+        self.select('GitHub')                               # an item open, with its buttons
+        app.processEvents()
+        self.assertEqual(suitesettings.misaligned(self.window), [])
+
     def test_long_values_wrap_instead_of_widening_the_window(self):
         self.window.resize(740, 520)                       # the smallest it goes
         self.window.show()                                 # offscreen: laid out as on screen
