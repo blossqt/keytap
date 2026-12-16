@@ -20,6 +20,11 @@ notice it. A page may still drop it: Ubisoft Connect's empties its password box 
 (and says "Required" when sent). Chromium's and Qt's password boxes say a dot for each character
 they hold, so there a box still empty didn't take it, and gets typed into.
 
+A password box still empty after its value was set didn't take it, in any program but those whose
+password boxes never say what they hold (SILENT: Windows' own, WPF ...). Discord's new window
+(AccessKit, 2026-12-16) shows it: its username box takes a set value, its password box says
+nothing went wrong and stays empty - so it gets typed into.
+
 Runs on FieldWatcher's UI Automation thread.
 """
 
@@ -40,6 +45,8 @@ TREE_SCOPE_DESCENDANTS = 4
 VK_CONTROL, VK_RETURN = 0x11, 0x0D
 
 DOTTED = ('Chrome', 'Qt')   # UI Automation frameworks whose password boxes say a dot a character
+# And those whose password boxes read empty whatever they hold ('' - none given - too).
+SILENT = ('', 'Win32', 'WPF', 'WinForm', 'XAML', 'DirectUI')
 ANCESTORS = 6       # how far up from the box with the keyboard to look for the rest of its form
 BUTTON_ANCESTORS = 3    # and further, for its sign-in button
 NEAR = 4            # a password box this many of its heights below the username box is its own
@@ -237,15 +244,18 @@ def put(element, value: str, password: bool) -> bool:
     return holds(element, pattern, value, password)
 
 
-def holds(element, pattern, value: str, password: bool, seconds: float = 0.6) -> bool:
+def holds(element, pattern, value: str, password: bool, seconds: float = 0.6, typed: bool = False) -> bool:
     """Whether a box holds value, as it says within seconds (a web page's says so a moment
     later). A password box says a dot for each character it holds (Chromium's, Qt's), so an
-    empty one there holds nothing; others say nothing at all (Windows' own) or won't be read
-    (WPF's), and are taken at their word."""
+    empty one there holds nothing; Windows' own say nothing at all and WPF's won't be read
+    (SILENT), and are taken at their word. Any other empty one didn't take a value set (Discord's)
+    - but once typed into, it is taken at its word too, unless it is one known to say its dots:
+    it may never say what it holds."""
     try:
-        dotted = password and element.CurrentFrameworkId in DOTTED
+        framework = element.CurrentFrameworkId or ''
     except Exception:  # noqa: BLE001
-        dotted = False
+        framework = ''
+    silent = password and (framework in SILENT or typed and framework not in DOTTED)
     deadline = time.monotonic() + seconds
     while True:
         try:
@@ -253,7 +263,7 @@ def holds(element, pattern, value: str, password: bool, seconds: float = 0.6) ->
         except Exception:  # noqa: BLE001
             return password
         if now == value or password and (
-                not now and not dotted or len(now) == len(value) and len(set(now)) == 1 and not now[0].isalnum()):
+                not now and silent or len(now) == len(value) and len(set(now)) == 1 and not now[0].isalnum()):
             return True
         if time.monotonic() > deadline:
             return False
@@ -322,7 +332,7 @@ def _landed(element, pattern, value: str, password: bool, before, seconds: float
     """Whether what was typed is in the box. A password box must say so (holds); a text box needs
     only to have changed, since it may shape what is typed (a phone number's)."""
     if password:
-        return holds(element, pattern, value, password, seconds=seconds)
+        return holds(element, pattern, value, password, seconds=seconds, typed=True)
     deadline = time.monotonic() + seconds
     while True:
         try:
