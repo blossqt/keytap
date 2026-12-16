@@ -194,7 +194,9 @@ class HoldsTests(unittest.TestCase):
     def test_an_empty_password_box_elsewhere_did_not_take_a_set_value(self):
         self.assertFalse(self.holds('AccessKit', ''), "Discord's: set, and still empty")
         self.assertTrue(self.holds('AccessKit', '•' * 7))
-        self.assertTrue(self.holds('AccessKit', '', typed=True), 'typed into: it may never say')
+        self.assertFalse(self.holds('AccessKit', '', typed=True), "Discord's says its dots once typed")
+        self.assertTrue(self.holds('Electron?', '', typed=True), 'one not known: typed into, it may never say')
+        self.assertFalse(self.holds('Electron?', ''), 'but a set value it would have shown')
         self.assertFalse(self.holds('Chrome', '', typed=True), 'Chromium says its dots once typed')
 
     def test_a_text_box_says_what_it_holds(self):
@@ -262,7 +264,7 @@ class KeyInTests(unittest.TestCase):
 
     def test_a_password_box_that_ignores_a_set_value_is_typed_into(self):
         """Discord's (AccessKit): SetValue raises nothing and the box stays empty."""
-        automation, element, state = self.box('AccessKit', reads_empty=True)
+        automation, element, state = self.box('AccessKit')
         state.open = False          # a set value never lands; typed keys do
         state_keys = state
 
@@ -276,7 +278,7 @@ class KeyInTests(unittest.TestCase):
             self.assertFalse(filling.put(element, 'hunter2', True), 'not taken when set')
             self.assertTrue(self.key_in(automation, element))
         self.assertEqual(state.value, 'hunter2')
-        self.assertNotIn(filling.VK_RETURN, state.pressed, "no Enter: a box that can't say may send the form")
+        self.assertNotIn(filling.VK_RETURN, state.pressed, 'no Enter: the typing landed')
 
     def test_a_box_that_takes_nothing(self):
         automation, element, state = self.box(opens_on_enter=True, takes_keys=False)

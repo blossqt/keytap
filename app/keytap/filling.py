@@ -23,7 +23,7 @@ they hold, so there a box still empty didn't take it, and gets typed into.
 A password box still empty after its value was set didn't take it, in any program but those whose
 password boxes never say what they hold (SILENT: Windows' own, WPF ...). Discord's new window
 (AccessKit, 2026-12-16) shows it: its username box takes a set value, its password box says
-nothing went wrong and stays empty - so it gets typed into.
+nothing went wrong and stays empty - so it gets typed into, and then says a dot a character.
 
 Runs on FieldWatcher's UI Automation thread.
 """
@@ -44,7 +44,7 @@ UIA_BUTTON, UIA_EDIT = 50000, 50004
 TREE_SCOPE_DESCENDANTS = 4
 VK_CONTROL, VK_RETURN = 0x11, 0x0D
 
-DOTTED = ('Chrome', 'Qt')   # UI Automation frameworks whose password boxes say a dot a character
+DOTTED = ('Chrome', 'Qt', 'AccessKit')   # UI Automation frameworks whose password boxes say a dot a character
 # And those whose password boxes read empty whatever they hold ('' - none given - too).
 SILENT = ('', 'Win32', 'WPF', 'WinForm', 'XAML', 'DirectUI')
 ANCESTORS = 6       # how far up from the box with the keyboard to look for the rest of its form
