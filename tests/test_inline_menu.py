@@ -54,8 +54,21 @@ class InlineMenuTests(unittest.TestCase):
         self.chosen = []
         self.menu.acted.connect(lambda login, what: self.acted.append((login.id, what)))
         self.menu.chosen.connect(lambda login: self.chosen.append(login.id))
+        self.timers = []
+
+    def later(self, ms: int, then):
+        """Run then in ms, within this test only: a timer left running once its test is over went
+        off in the next one, and closed that test's menu before it was looked at (2026-12-18:
+        test_hiding_closes_menu's pick, due at 150 ms, shut test_menu_offers_each_part's menu)."""
+        timer = QTimer()
+        timer.setSingleShot(True)
+        timer.timeout.connect(then)
+        timer.start(ms)
+        self.timers.append(timer)
 
     def tearDown(self):
+        for timer in self.timers:
+            timer.stop()
         self.menu.hide()
         self.menu.deleteLater()
         settle()
@@ -75,7 +88,7 @@ class InlineMenuTests(unittest.TestCase):
             if entry is not None:
                 entry.trigger()
             popup.close()
-        QTimer.singleShot(150, choose)
+        self.later(150, choose)
         local = self.menu._row_rect(row).center().toPoint()
         event = QContextMenuEvent(QContextMenuEvent.Mouse, local, self.menu.mapToGlobal(local))
         QApplication.sendEvent(self.menu, event)
@@ -116,7 +129,7 @@ class InlineMenuTests(unittest.TestCase):
     def test_hiding_closes_menu(self):
         def hide_under_it():
             self.menu.hide()        # as the app does when the box loses the keyboard
-        QTimer.singleShot(100, hide_under_it)
+        self.later(100, hide_under_it)
         seen = self.right_click(0, None)
         self.assertIsNone(seen.get('menu'), 'the menu went with the pop-up')
         self.assertIsNone(QApplication.activePopupWidget())
