@@ -73,9 +73,9 @@ __all__ = ['ACCENT', 'ACCENT_HOVER', 'ON_ACCENT', 'ROSE', 'SuiteStyle', 'install
            'colors', 'ink', 'Words', 'words', 'draw_words', 'colors_at', 'font', 'serif', 'paint_shadow', 'card_style', 'panel_css', 'panel_fill', 'GLASS_RADIUS',
            'glass_on', 'frost', 'paint_glass', 'css', 'fade_in', 'LOOKS', 'look',
            'glass_clear', 'CLEAR_DEFAULT', 'CLEAR_FORMER_MOST',
-           'motion_on', 'motion_chosen', 'set_motion', 'MODES', 'mode', 'set_mode', 'app_mode', 'restyle',
-           'on_restyle', 'light_up', 'BACKDROP_OPACITY', 'fade_out', 'stagger_in', 'GAME_DOWNLOADS',
-           'game_quiet_chosen', 'set_game_quiet', 'game_downloads', 'set_game_downloads', 'game_in_front',
+           'motion_on', 'forget_retired_choices', 'MODES', 'mode', 'set_mode', 'app_mode', 'restyle',
+           'on_restyle', 'light_up', 'BACKDROP_OPACITY', 'fade_out', 'stagger_in',
+           'game_downloads', 'game_in_front',
            'quiet_now', 'on_game', 'prepare_glass', 'frame_interval', 'animate', 'stop_animation', 'leave', 'walled', 'closes_on_escape', 'ESCAPE_CLOSES', 'TYPE', 'SPACE', 'QUICK', 'STEADY', 'GENTLE', 'text', 'Label', 'Pages', 'Rolling', 'rise', 'baseline', 'line_rect', 'draw_line']
 
 ACCENT = '#ffd1dc'         # the suite's blossom pink: buttons, ticks, highlights
@@ -1478,24 +1478,17 @@ def _clear_scaled(base: float, lift: float = 0.0, most: float = 255.0) -> int:
 
 
 def motion_on() -> bool:
-    """Whether the suite animates: unless turned off in Hanami (motion_chosen()), or in Windows
-    (Settings > Accessibility > Visual effects > Animation effects)."""
+    """Whether the suite animates: always, unless Windows' animation effects are off (Settings >
+    Accessibility > Visual effects). Hanami's own Animations switch was removed on 2026-12-18."""
     global _motion
     if _motion is None:
         _motion = _read_motion()
     return _motion
 
 
-def motion_chosen() -> bool:
-    """Animations as chosen in Hanami, whatever Windows says."""
+def _read_motion() -> bool:
     if os.environ.get('SUITE_MOTION') in ('0', '1'):
         return os.environ['SUITE_MOTION'] == '1'
-    return _suite_value('Motion') != 0
-
-
-def _read_motion() -> bool:
-    if not motion_chosen():
-        return False
     if sys.platform == 'win32':
         on = wintypes.BOOL(1)
         if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0) and not on.value:
@@ -1503,11 +1496,25 @@ def _read_motion() -> bool:
     return True
 
 
-def set_motion(on: bool) -> None:
-    """Turn the suite's animations on or off (Hanami's settings do), for every app within seconds."""
-    import winreg
-    _set_suite_value('Motion', winreg.REG_DWORD, 1 if on else 0)
-    _look_changed()
+# Choices Hanami's settings no longer offer (2026-12-18): the Animations switch and the Games page.
+# Copies of this file from before still read them, so Hanami takes them away (forget_retired_choices)
+# and those copies fall back to the same: animations on, quiet for games, Grabbit slowing down.
+_RETIRED = ('Motion', 'GameQuiet', 'GameDownloads')
+
+
+def forget_retired_choices() -> None:
+    """Take away what was chosen in settings that are gone, so every copy of the suite does as is
+    now fixed (Hanami does, as it starts)."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _LOOK_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            for name in _RETIRED:
+                try:
+                    winreg.DeleteValue(key, name)
+                except OSError:
+                    pass
+    except OSError:
+        pass
 
 
 def mode() -> str:
@@ -1602,13 +1609,12 @@ def _look_changed() -> None:
 
 # --------------------------------------------------------------------------- games
 #
-# While a full-screen game is in front, the suite keeps out of its way, unless that is turned off
-# in Hanami: the glass stops looking at the screen, Hanami holds notifications back until the game
-# is left, and Grabbit slows or pauses its downloads (game_downloads()). A game is a program Windows
-# knows as one - those Game Bar has recognised, listed under GameConfigStore - whose window fills
-# its screen, borderless or exclusive.
+# While a full-screen game is in front, the suite keeps out of its way: the glass stops looking at
+# the screen, Hanami holds notifications back until the game is left, and Grabbit slows its downloads
+# (game_downloads()). This is always so since 2026-12-18 (Hanami's Games page was removed). A game is
+# a program Windows knows as one - those Game Bar has recognised, listed under GameConfigStore -
+# whose window fills its screen, borderless or exclusive.
 
-GAME_DOWNLOADS = {'slow': 'Slow down', 'pause': 'Pause', 'keep': 'Keep going'}
 _GAMES_KEY = r'System\GameConfigStore\Children'
 _GAMES_FOR = 60.0           # s: how long the list of games is kept before it is read again
 _GAME_EVERY = 1500          # ms: how often the window in front is looked at
@@ -1619,26 +1625,10 @@ _game_watch = None
 _game_callbacks: list = []
 
 
-def game_quiet_chosen() -> bool:
-    """Whether the suite keeps quiet while a full-screen game is in front, as chosen in Hanami."""
-    return _suite_value('GameQuiet') != 0
-
-
-def set_game_quiet(on: bool) -> None:
-    import winreg
-    _set_suite_value('GameQuiet', winreg.REG_DWORD, 1 if on else 0)
-    _check_game()
-
-
 def game_downloads() -> str:
-    """What Grabbit does with its downloads while a game is in front: 'slow', 'pause' or 'keep'."""
-    value = _suite_value('GameDownloads')
-    return value if value in GAME_DOWNLOADS else 'slow'
-
-
-def set_game_downloads(name: str) -> None:
-    import winreg
-    _set_suite_value('GameDownloads', winreg.REG_SZ, name if name in GAME_DOWNLOADS else 'slow')
+    """What Grabbit does with its downloads while a game is in front: always 'slow' (1 MB/s down,
+    64 KB/s up)."""
+    return 'slow'
 
 
 def _known_games() -> frozenset:
@@ -1741,14 +1731,13 @@ def game_in_front() -> bool:
 
 
 def quiet_now() -> bool:
-    """Whether the suite keeps quiet now: a full-screen game is in front, and that is chosen."""
+    """Whether the suite keeps quiet now: a full-screen game is in front."""
     _watch_games()
     return _game_quiet
 
 
 def on_game(callback) -> None:
-    """Call callback(quiet) whenever a full-screen game comes to the front, or leaves it (while
-    the suite is to keep quiet for games)."""
+    """Call callback(quiet) whenever a full-screen game comes to the front, or leaves it."""
     _game_callbacks.append(callback)
     _watch_games()
 
@@ -1767,7 +1756,7 @@ def _watch_games() -> None:
 def _check_game() -> None:
     global _game_quiet
     try:
-        quiet = game_quiet_chosen() and game_in_front()
+        quiet = game_in_front()
     except OSError:
         quiet = False
     if quiet == _game_quiet:
