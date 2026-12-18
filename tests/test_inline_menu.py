@@ -15,8 +15,9 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'app'))
 
-from PySide6.QtCore import QPoint, QTimer  # noqa: E402
+from PySide6.QtCore import QDeadlineTimer, QPoint, QTimer  # noqa: E402
 from PySide6.QtGui import QContextMenuEvent  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -74,11 +75,19 @@ class InlineMenuTests(unittest.TestCase):
         settle()
 
     def right_click(self, row: int, pick: str | None):
-        """Right-click a row; once its menu is up, pick the entry with this label (None: Esc)."""
+        """Right-click a row; once its menu is up, pick the entry with this label (None: Esc).
+
+        Returns only once its own pick has run, even if the menu went early (the pop-up was hidden
+        under it): a pick left waiting would go off in the next test and close that test's menu."""
         seen = {}
+        tries = QDeadlineTimer(2000)
 
         def choose():
             popup = QApplication.activePopupWidget()
+            if popup is None and self.menu._menu is not None and not tries.hasExpired():
+                QTimer.singleShot(10, choose)       # made but not up yet (a busy PC): look again
+                return
+            seen['picked'] = True
             seen['menu'] = popup
             if popup is None:
                 return
@@ -93,6 +102,10 @@ class InlineMenuTests(unittest.TestCase):
         event = QContextMenuEvent(QContextMenuEvent.Mouse, local, self.menu.mapToGlobal(local))
         QApplication.sendEvent(self.menu, event)
         settle()
+        deadline = QDeadlineTimer(4000)
+        while 'picked' not in seen and not deadline.hasExpired():
+            QTest.qWait(10)
+        self.assertIn('picked', seen, 'the pick ran')
         return seen
 
     def test_menu_offers_each_part(self):
