@@ -70,7 +70,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplicat
                                QPushButton, QStackedWidget, QStatusBar, QStyle, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 __all__ = ['ACCENT', 'ACCENT_HOVER', 'ON_ACCENT', 'ROSE', 'SuiteStyle', 'install', 'Colors', 'is_dark', 'veil',
-           'colors', 'ink', 'Words', 'words', 'draw_words', 'font', 'serif', 'paint_shadow', 'card_style', 'panel_css', 'panel_fill', 'GLASS_RADIUS',
+           'colors', 'ink', 'Words', 'words', 'draw_words', 'colors_at', 'font', 'serif', 'paint_shadow', 'card_style', 'panel_css', 'panel_fill', 'GLASS_RADIUS',
            'glass_on', 'frost', 'paint_glass', 'css', 'fade_in', 'LOOKS', 'look',
            'glass_clear', 'CLEAR_DEFAULT', 'CLEAR_FORMER_MOST',
            'motion_on', 'motion_chosen', 'set_motion', 'MODES', 'mode', 'set_mode', 'app_mode', 'restyle',
@@ -2746,7 +2746,11 @@ class _Grabber(QObject):
         key, then = self._waiting.pop(token, (None, None))
         self._busy.discard(key)
         if then is not None:
-            then(made)
+            try:
+                then(made)
+            except RuntimeError as error:       # the window it was for was deleted while its shot was
+                if 'already deleted' not in str(error):     # on its way: nothing to give it
+                    raise
 
 
 _grabber_thread = None
@@ -3204,6 +3208,21 @@ def _words_for(behind: list[QColor], dark: bool) -> Words:
     return Words(text, dim, chip, light, halo)
 
 
+def colors_at(widget: QWidget, rect=None) -> Colors:
+    """colors(), for a widget on a frost(own_words=True) window: its text, dim, chip and border
+    made to read over what is behind that widget (words(); rect: a part of it, in its own
+    coordinates) - so every slider, button and label on such a window changes with what it is
+    over, not only its hand-painted lines. On any other window, colors() as they are. The edge
+    panel's slider names were all but gone in light grey over a white page (Hanami, 2026-12-17)."""
+    c = colors()
+    window = widget.window()
+    if not (window.property(_OWN_WORDS) and _screen_glass(window)):
+        return c
+    w = words(widget, QRectF(widget.rect()) if rect is None else rect)
+    border = QColor(255, 255, 255, 40) if w.light else QColor(0, 0, 0, 28)
+    return replace(c, text=w.text, dim=w.dim, chip=w.chip, border=border)
+
+
 _HALO = ((-1, 0), (1, 0), (0, -1), (0, 1), (-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 0.7))
 
 
@@ -3225,8 +3244,14 @@ def words(painter, rect) -> Words:
     """Colours for words a frameless pop-up paints at rect (frost(own_words=True)): light or dark
     by what is behind that very line, so they read whatever the pop-up opens over - a dark
     program, a white page, or part of each. Without glass from the screen, the mode's own.
-    painter: the one painting the pop-up, or the pop-up itself."""
+    painter: the one painting the pop-up, or the pop-up itself - or one painting a part of it (a
+    widget on it), or that part itself, rect then in the part's own coordinates."""
     window = painter if isinstance(painter, QWidget) else painter.device()
+    r = QRectF(rect)
+    if isinstance(window, QWidget) and not window.isWindow():
+        top = window.window()                   # the glass is the pop-up's: rect where it is on that
+        r.translate(QPointF(window.mapTo(top, QPoint(0, 0))))
+        window = top
     c = colors()
     lens = None
     if isinstance(window, QWidget) and window.property(_OWN_WORDS) and _screen_glass(window):
@@ -3235,21 +3260,22 @@ def words(painter, rect) -> Words:
         return Words(c.text, c.dim, c.chip, is_dark())
     dark = is_dark()
     fill = _frost_fill(window)
-    r = QRectF(rect)
     key = (lens.cacheKey(), round(r.x()), round(r.y()), round(r.width()), round(r.height()),
            fill.rgba(), dark)
     kept = getattr(window, '_suite_words', None)
     if kept is None or kept[0] != lens.cacheKey():
-        kept = window._suite_words = (lens.cacheKey(), {})
+        kept = window._suite_words = (lens.cacheKey(), {}, [])
     found = kept[1].get(key)
     if found is not None:
         return found
+    if not kept[2]:                         # the glass as an image once, not once for every line on it
+        kept[2].append(lens.toImage())
     dpr = lens.devicePixelRatio()
     part = QRect(round(r.x() * dpr), round(r.y() * dpr), max(1, round(r.width() * dpr)),
                  max(1, round(r.height() * dpr))).intersected(QRect(0, 0, lens.width(), lens.height()))
     if part.isEmpty():
         return Words(c.text, c.dim, c.chip, dark)
-    image = lens.copy(part).toImage().scaled(_WORD_SPOTS, 3, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+    image = kept[2][0].copy(part).scaled(_WORD_SPOTS, 3, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
     a = fill.alphaF()
     behind = []
     for y in range(image.height()):
