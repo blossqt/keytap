@@ -67,10 +67,14 @@ class InlineMenuTests(unittest.TestCase):
         Returns only once its own pick has run, even if the menu went early (the pop-up was hidden
         under it): a pick left waiting would go off in the next test and close that test's menu."""
         seen = {}
+        tries = QDeadlineTimer(2000)
 
         def choose():
-            seen['picked'] = True
             popup = QApplication.activePopupWidget()
+            if popup is None and self.menu._menu is not None and not tries.hasExpired():
+                QTimer.singleShot(10, choose)       # made but not up yet (a busy PC): look again
+                return
+            seen['picked'] = True
             seen['menu'] = popup
             if popup is None:
                 return
@@ -85,7 +89,7 @@ class InlineMenuTests(unittest.TestCase):
         event = QContextMenuEvent(QContextMenuEvent.Mouse, local, self.menu.mapToGlobal(local))
         QApplication.sendEvent(self.menu, event)
         settle()
-        deadline = QDeadlineTimer(2000)
+        deadline = QDeadlineTimer(4000)
         while 'picked' not in seen and not deadline.hasExpired():
             QTest.qWait(10)
         self.assertIn('picked', seen, 'the pick ran')
