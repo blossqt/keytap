@@ -45,6 +45,7 @@ the look and Windows' light or dark as they change.
 
 from __future__ import annotations
 
+import collections
 import ctypes
 import re
 import itertools
@@ -63,7 +64,7 @@ from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, Q
                             QRect, QRectF, QSize, QSizeF, Qt, QSequentialAnimationGroup, QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QImage, QImageIOHandler, QImageReader, QLinearGradient,
                            QFontMetricsF, QPainter, QPainterPath, QPalette, QPen, QPixmap, QRegion,
-                           QTextLayout)
+                           QTextLayout, QTransform)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox,
                                QDialog, QFrame, QGraphicsEffect, QLabel,
                                QGraphicsOpacityEffect, QLineEdit, QMainWindow, QMenuBar, QProgressBar, QProxyStyle,
@@ -174,6 +175,13 @@ class SuiteStyle(QProxyStyle):
 
     def polish(self, target):
         out = super().polish(target)
+        if isinstance(target, QAbstractScrollArea):
+            # The wheel's glide (_Wheels) listens to scroll areas' viewports only: on the whole app
+            # it heard every event of every widget, a Python call each (2026-12-20).
+            try:
+                target.viewport().installEventFilter(_wheels())
+            except RuntimeError:                # one being put together or taken apart
+                pass
         if isinstance(target, QWidget) and target.inherits('QComboBoxPrivateContainer'):
             target.installEventFilter(_popups())    # a box's list of choices: solid, see _Popups
             _make_solid(target)
@@ -327,7 +335,6 @@ def install(app) -> None:
     _watch.start()
     _honour_timers()
     _frame_rate()
-    app.installEventFilter(_wheels())
     _ui_effects()
     on_restyle(_ui_effects)
     app.screenAdded.connect(_screen_added)
@@ -392,6 +399,7 @@ def _rest_tick(app, now: float | None = None) -> bool:
     if _rest_state['trimmed'] and now - _rest_state['trimmed'] < _REST_AGAIN:
         return False
     _rest_state['trimmed'] = now
+    forget_shadows()
     give_back_memory()
     return True
 
@@ -1208,7 +1216,57 @@ def serif(point_size: float) -> QFont:
 
 
 def paint_shadow(painter, rect, radius: float, depth: int, color: QColor) -> None:
-    """A soft shadow, as rings of fading rounded rectangles around rect."""
+    """A soft shadow, as rings of fading rounded rectangles around rect - drawn once into a picture
+    and kept (_SHADOWS), as the same shadow is asked for every frame: the edge panel's app buttons
+    drew their six rings each, every frame of its slide, a quarter of its windows' thread's time on
+    the test laptop (2026-12-20). Drawn as before where a picture can't stand in for it exactly: a
+    turned or sheared painter, or one drawing faint (the rings' overlaps add up otherwise)."""
+    t = painter.deviceTransform()
+    scale = t.m11()
+    if t.type().value > QTransform.TransformationType.TxScale.value or scale <= 0 or abs(t.m22() - scale) > 1e-6 or painter.opacity() < 1.0 or depth <= 0:
+        _draw_shadow(painter, rect, radius, depth, color)
+        return
+    box = t.mapRect(QRectF(rect))                   # in the device's pixels
+    left, top = math.floor(box.x()), math.floor(box.y())
+    fx, fy = round((box.x() - left) * 16) / 16, round((box.y() - top) * 16) / 16
+    pad = math.ceil((depth + 3) * scale)            # the rings reach depth out, and 2 lower
+    smooth = painter.testRenderHint(QPainter.Antialiasing)
+    key = (round(box.width() * 16), round(box.height() * 16), round(radius * 64), depth, round(scale * 1000),
+           color.rgba(), fx, fy, smooth)
+    picture = _SHADOWS.pop(key, None)
+    if picture is None:
+        picture = QPixmap(math.ceil(box.width() + fx) + 2 * pad + 1, math.ceil(box.height() + fy) + 2 * pad + 1)
+        picture.fill(Qt.transparent)
+        p = QPainter(picture)
+        p.setRenderHint(QPainter.Antialiasing, smooth)
+        p.scale(scale, scale)
+        _draw_shadow(p, QRectF((pad + fx) / scale, (pad + fy) / scale, box.width() / scale, box.height() / scale),
+                     radius, depth, color)
+        p.end()
+        picture.setDevicePixelRatio(scale)
+        global _shadow_bytes
+        _shadow_bytes += picture.width() * picture.height() * 4
+        while _SHADOWS and _shadow_bytes > _SHADOWS_MOST:
+            _, old = _SHADOWS.popitem(last=False)
+            _shadow_bytes -= old.width() * old.height() * 4
+    _SHADOWS[key] = picture                         # the newest last: the oldest go first
+    inverse, _ = t.inverted()
+    painter.drawPixmap(inverse.map(QPointF(left - pad, top - pad)), picture)
+
+
+_SHADOWS: 'collections.OrderedDict[tuple, QPixmap]' = collections.OrderedDict()
+_SHADOWS_MOST = 4 << 20        # bytes of kept shadows; past this the longest unused go
+_shadow_bytes = 0
+
+
+def forget_shadows() -> None:
+    """Let go of the kept shadow pictures (they are drawn again as asked for)."""
+    global _shadow_bytes
+    _SHADOWS.clear()
+    _shadow_bytes = 0
+
+
+def _draw_shadow(painter, rect, radius: float, depth: int, color: QColor) -> None:
     painter.save()
     painter.setPen(Qt.NoPen)
     for i in range(depth, 0, -1):
@@ -3722,15 +3780,24 @@ class _Rise(QGraphicsEffect):
         super().__init__(parent)
         self.step = 0.0
         self.by = by
+        self._shot = None       # the part as it looks, drawn once for its whole rise
 
     def boundingRectFor(self, rect):
         return rect.adjusted(0, 0, 0, self.by)
 
     def draw(self, painter):
         if self.step >= 1.0:
+            self._shot = None
             self.drawSource(painter)
             return
-        pixmap = self.sourcePixmap(Qt.LogicalCoordinates, QPoint(), QGraphicsEffect.NoPad)
+        # The part is drawn once and that picture moved: drawing it anew each frame laid out all
+        # its words again every frame, and a window's sections rising took a fifth of the windows'
+        # thread as it opened on the test laptop (2026-12-20). A part changing meanwhile shows so at the
+        # end of its rise, a few frames later; one that changes size is drawn again.
+        size = self.sourceBoundingRect(Qt.LogicalCoordinates).size().toSize()
+        pixmap = self._shot
+        if pixmap is None or pixmap.isNull() or (pixmap.deviceIndependentSize().toSize() != size):
+            pixmap = self._shot = self.sourcePixmap(Qt.LogicalCoordinates, QPoint(), QGraphicsEffect.NoPad)
         painter.save()
         painter.setOpacity(painter.opacity() * self.step)
         painter.drawPixmap(QPointF(0, self.by * (1.0 - self.step)), pixmap)
