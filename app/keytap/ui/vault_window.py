@@ -40,6 +40,7 @@ from .. import items as kinds
 from .. import totp
 from ..items import CARD, IDENTITY, LOGIN, NOTE, SSH_KEY, Item
 from . import icons, suitesettings, theme
+from .suitebloom import Blossom
 
 DOTS = '•' * 12           # the same length whatever the password's, which a screen would otherwise give away
 ROW_HEIGHT = 52
@@ -1065,7 +1066,10 @@ class VaultWindow(QWidget):
         self.setWindowTitle('Keytap')
         self.setWindowIcon(icons.app_icon())
         self.setObjectName('vault')
-        theme.frost(self, backdrop=theme.BACKDROP)
+        theme.frost(self)
+        # Kikuzakura up close in the bottom right corner, under everything: it sways while the window is the
+        # one in use, and a click on the flower itself closes it, another opens it (suitebloom.py).
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 1), nudge=(74, 46), strength=(0.92, 0.6), turns=True)
         self.resize(1040, 680)
         self.setMinimumSize(760, 500)
         theme.restyle(self, self._style)
