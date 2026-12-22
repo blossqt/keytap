@@ -21,7 +21,7 @@ import time
 import zlib
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QAbstractListModel, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QRadioButton, QStyle, QTextEdit, QWidget)
@@ -30,7 +30,6 @@ from . import suitetheme as theme
 
 CELL = 1.5                  # px: a pixel of the art
 WAIT_MS = 5000              # between looks at whether it may move: on battery, or with another window in front
-HURRY_MS = 25               # between frames when a click has to wait for the loop to come round to a turn
 WORDS_S = 1.0               # between looks at where the words are, while it moves
 _DIM = (0.28, 0.5)          # how much of the flower is left under words: in a dark window, a light one
 _WHOLE = (0.5, 0.75)        # ...and of all of it, once words run over a good part (patches of it looked like boxes)
@@ -74,18 +73,22 @@ class _Drawings:
         head = json.loads(data[8:8 + size])
         self.width, self.height, self.fps = head['width'], head['height'], head['fps']
         self.clips = {name: tuple(place) for name, place in head['clips'].items()}
-        self.turn = head['turn']
         self.margins = head['margins']
         self._data, self._starts = data, [8 + size]
         for packed in head['sizes']:
             self._starts.append(self._starts[-1] + packed)
+        self.moves = [QRect(*box) for box in head.get('moves', ())]
+        self.middle = head.get('middle')
 
-    def image(self, clip: str, at: int, dark: bool) -> QImage:
+    def image(self, clip: str, at: int, dark: bool, box: QRect | None = None) -> QImage:
+        """A frame, or the part of it in that box."""
         n = self.clips[clip][0] + at
         raw = zlib.decompress(self._data[self._starts[n]:self._starts[n + 1]])
         count = struct.unpack_from('<H', raw)[0]
         colours = struct.unpack_from(f'<{count}I', raw, 2 if dark else 2 + 4 * count)
         image = QImage(raw[2 + 8 * count:], self.width, self.height, self.width, QImage.Format_Indexed8)
+        if box is not None:
+            image = image.copy(box)
         image.setColorTable(list(colours))
         return image.convertToFormat(QImage.Format_ARGB32_Premultiplied)     # its own copy, not raw's memory
 
@@ -111,16 +114,16 @@ class _Bed(QWidget):
 class Blossom(QObject):
     """corner: which corner of the window it grows from, 0 or 1 across and down; nudge: px from there
     (the drawing's own empty margins count); strength: its opacity in a dark window and in a light
-    one; turns: a click on it closes or opens it, if it has the drawings for that."""
+    one; dims: under words. A drawing with a middle lies in the window's middle instead, and corner says
+    which edges its branch has to reach (None: neither)."""
 
     def __init__(self, window: QWidget, file: str, corner=(1, 1), nudge=(0, 0), strength=(0.95, 0.8),
-                 turns: bool = False, bed: bool = True):
+                 dims: bool = True, bed: bool = True):
         super().__init__(window)
         self._window, self._corner, self._nudge, self._strength = window, corner, nudge, strength
+        self._dims = dims
         self.drawings = _Drawings(file)
-        self.turns = turns and 'close0' in self.drawings.clips
         self.clip, self.at = 'loop', 0
-        self._asked = False                     # a click waits for the loop to come round to a turn
         self._picture: QPixmap | None = None    # the frame shown, dimmed under the words
         self._picture_key = None
         self._words: tuple = ()                 # the places of the words over it, in the window
@@ -141,9 +144,6 @@ class Blossom(QObject):
     def _allowed(self) -> bool:
         return theme.motion_on() and in_front(self._window) and not on_battery()
 
-    def _turning(self) -> bool:
-        return self._asked or self.clip not in ('loop', 'shut')
-
     def moving(self) -> bool:
         return self._timer.isActive() and self._timer.interval() != WAIT_MS
 
@@ -151,9 +151,7 @@ class Blossom(QObject):
         if not self._in_use():
             self._timer.stop()
             return
-        if self._asked:
-            every = HURRY_MS
-        elif self._turning() or self._allowed():     # what a click started is finished, on battery too
+        if self._allowed():
             every = round(1000 / self.drawings.fps)
         else:
             every = WAIT_MS
@@ -169,32 +167,10 @@ class Blossom(QObject):
             self._find_words()                  # still, but the words may have moved
 
     def step(self) -> None:
-        self.at += 1
-        if self.at >= self.drawings.clips[self.clip][1]:
-            if self.clip in ('loop', 'shut'):
-                self.at = 0
-            else:                               # turned: on where the other loop is by now
-                way, k = self.clip[:-1], int(self.clip[-1])
-                self.clip = 'shut' if way == 'close' else 'loop'
-                self.at = (k + 1) * self.drawings.turn % self.drawings.clips[self.clip][1]
-        if self._asked and self.at % self.drawings.turn == 0:
-            self._asked = False
-            self.clip = ('close' if self.clip == 'loop' else 'open') + str(self.at // self.drawings.turn)
-            self.at = 0
+        self.at = (self.at + 1) % self.drawings.clips[self.clip][1]
         if time.perf_counter() - self._looked > WORDS_S:
             self._find_words()
-        self._show()
-
-    def toggle(self) -> None:
-        """Closes the flower, or opens it again; asked in the middle of that, nothing."""
-        if not self.turns or self._turning():
-            return
-        if not theme.motion_on():
-            self.clip = 'shut' if self.clip == 'loop' else 'loop'
-            self._show()
-            return
-        self._asked = True
-        self._check()
+        self._show(step=True)
 
     # ---------------------------------------------------------------- where it is
     def rect(self) -> QRect:
@@ -203,8 +179,15 @@ class Blossom(QObject):
         left, top, right, foot = (m * CELL for m in self.drawings.margins)
         width, height = self._size(ratio)
         width, height = width / ratio, height / ratio
-        x = self._window.width() - width - right if self._corner[0] else left
-        y = self._window.height() - height - foot if self._corner[1] else top
+        far = self._window.width() - width - right, self._window.height() - height - foot
+        if self.drawings.middle is None:
+            x, y = (far[i] if self._corner[i] else (left, top)[i] for i in (0, 1))
+        else:                                   # in the middle, but never so that its branch ends inside the window
+            size = self._window.width(), self._window.height()
+            cell = width / self.drawings.width
+            x, y = (size[i] / 2 - self.drawings.middle[i] * cell for i in (0, 1))
+            x, y = (at if side is None else max(at, end) if side else min(at, 0)
+                    for at, end, side in zip((x, y), far, self._corner))
         x, y = x + self._nudge[0], y + self._nudge[1]
         return QRectF(round(x * ratio) / ratio, round(y * ratio) / ratio, width, height).toAlignedRect()
 
@@ -222,11 +205,17 @@ class Blossom(QObject):
         self._looked = 0.0
         self._picture_key = None
 
-    def _show(self) -> None:
-        if self._bed is not None:
-            self._bed.update()
-        else:
-            self._window.update(self.rect())
+    def _show(self, step: bool = False) -> None:
+        """step: all that changed is that it went on to its next frame."""
+        shown, place = self._bed or self._window, self.rect()
+        corner = QPoint(0, 0) if self._bed is not None else place.topLeft()
+        if not step or not self.drawings.moves:
+            shown.update(QRect(corner, place.size()))
+            return
+        box = self.drawings.moves[self.drawings.clips[self.clip][0] + self.at]
+        across, down = place.width() / self.drawings.width, place.height() / self.drawings.height
+        box = QRectF(box.x() * across, box.y() * down, box.width() * across, box.height() * down)
+        shown.update(box.toAlignedRect().adjusted(-1, -1, 1, 1).translated(corner))
 
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
@@ -246,32 +235,12 @@ class Blossom(QObject):
             self._settle()
             self._show()
             QTimer.singleShot(0, self, self._find_words)    # once the contents are laid out
-        elif kind == QEvent.MouseButtonPress and self.turns and event.button() == Qt.LeftButton \
-                and self._free(event.position().toPoint()) and self.petal_at(event.position().toPoint()):
-            # Only a press nothing in the window took comes here: buttons, lists and fields keep theirs.
-            self.toggle()
-            return True
         return False
-
-    def _free(self, spot: QPoint) -> bool:
-        """Nothing disabled there, nor the margin of a text: Qt passes a press on those on to the window."""
-        there = self._window.childAt(spot)
-        return there is None or (there.isEnabled() and not isinstance(there, (QTextEdit, QPlainTextEdit)))
-
-    def petal_at(self, spot: QPoint) -> bool:
-        """Whether that spot of the window is on the flower itself, not on the glass beside it."""
-        place = self.rect()
-        if not place.contains(spot):
-            return False
-        image = self.drawings.image(self.clip, self.at, theme.is_dark())
-        x = (spot.x() - place.x()) * image.width() // place.width()
-        y = (spot.y() - place.y()) * image.height() // place.height()
-        return image.pixelColor(x, y).alpha() == 255
 
     # ---------------------------------------------------------------- the words over it
     def _find_words(self) -> None:
         self._looked = time.perf_counter()
-        if not self._window.isVisible():
+        if not self._dims or not self._window.isVisible():
             return
         found = tuple(words_over(self._window, self.rect(), self._bed))
         if found != self._words:
@@ -281,8 +250,7 @@ class Blossom(QObject):
 
     def _shade(self, place: QRect) -> QImage:
         """How much of the flower is left where, small: it is smoothed as it is laid over it."""
-        shut = self.clip == 'shut' or self.clip.startswith('close')       # or about to be
-        key = (place, theme.is_dark(), shut, self._words)
+        key = (place, theme.is_dark(), self._words)
         if key != self._mask_key:
             self._mask_key = key
             dark = 0 if theme.is_dark() else 1
@@ -292,7 +260,7 @@ class Blossom(QObject):
                 near = words.adjusted(-_ROOM, -_ROOM, _ROOM, _ROOM).translated(-place.topLeft())
                 under += QRect(QPoint(near.left() // _SOFT, near.top() // _SOFT),
                                QPoint(near.right() // _SOFT, near.bottom() // _SOFT))
-            flower = self.drawings.image('shut' if shut else 'loop', 0, not dark).scaled(small)
+            flower = self.drawings.image('loop', 0, not dark).scaled(small)
             petals = [QPoint(x, y) for y in range(small.height()) for x in range(small.width())
                       if flower.pixelColor(x, y).alpha() == 255]
             much = sum(under.contains(spot) for spot in petals) > _MUCH * max(1, len(petals))
@@ -312,25 +280,54 @@ class Blossom(QObject):
         dark = theme.is_dark()
         key = (self.clip, self.at, dark, ratio, place.size())
         if key != self._picture_key:
-            width, height = self._size(ratio)
-            image = self.drawings.image(self.clip, self.at, dark)
-            whole = width % image.width() == 0
-            if whole:
-                image = image.scaled(width, height)
-            else:                               # each pixel of the art made whole pixels, then to size
-                image = image.scaled(image.width() * 3, image.height() * 3).scaled(
-                    width, height, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
-            if self._words:
-                painter = QPainter(image)
-                painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-                painter.setRenderHint(QPainter.SmoothPixmapTransform)
-                shade = self._shade(place)
-                painter.drawImage(QRectF(0, 0, shade.width() * _SOFT * ratio, shade.height() * _SOFT * ratio), shade)
+            before = self.clip, (self.at - 1) % self.drawings.clips[self.clip][1], *key[2:]
+            box = self._moved(ratio) if before == self._picture_key else None
+            if box is None:
+                self._picture = QPixmap.fromImage(self._drawn(place, ratio, None))
+                self._picture.setDevicePixelRatio(ratio)
+            else:                               # the last frame, with only what moved drawn again
+                part, cell = self._drawn(place, ratio, box), self._size(ratio)[0] / self.drawings.width
+                part.setDevicePixelRatio(ratio)
+                painter = QPainter(self._picture)
+                painter.setCompositionMode(QPainter.CompositionMode_Source)
+                painter.drawImage(QPointF(box.x() * cell / ratio, box.y() * cell / ratio), part)
                 painter.end()
-            self._picture = QPixmap.fromImage(image)
-            self._picture.setDevicePixelRatio(ratio)
             self._picture_key = key
         return self._picture
+
+    def _moved(self, ratio: float) -> QRect | None:
+        """What of the drawing differs from the frame before, in whole pixels of the screen too, if it can be."""
+        whole = QRect(0, 0, self.drawings.width, self.drawings.height)
+        width, height = self._size(ratio)
+        step = next((n for n in (1, 2) if n * width % whole.width() == 0 and n * height % whole.height() == 0
+                     and whole.width() % n == 0 and whole.height() % n == 0), None)
+        if step is None or not self.drawings.moves:
+            return None
+        box = self.drawings.moves[self.drawings.clips[self.clip][0] + self.at]
+        left, top = box.x() // step * step, box.y() // step * step
+        return QRect(left, top, -((left - box.x() - box.width()) // step) * step,
+                     -((top - box.y() - box.height()) // step) * step) & whole
+
+    def _drawn(self, place: QRect, ratio: float, box: QRect | None) -> QImage:
+        """The frame, or that box of it, in pixels of the screen and dimmed under the words."""
+        image = self.drawings.image(self.clip, self.at, theme.is_dark(), box)
+        width, height = self._size(ratio)
+        across, down = width / self.drawings.width, height / self.drawings.height
+        size = QSize(round(image.width() * across), round(image.height() * down))
+        if width % self.drawings.width == 0:
+            image = image.scaled(size)
+        else:                                   # each pixel of the art made whole pixels, then to size
+            image = image.scaled(image.size() * 3).scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        if self._words:
+            painter = QPainter(image)
+            painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            if box is not None:
+                painter.translate(-round(box.x() * across), -round(box.y() * down))
+            shade = self._shade(place)
+            painter.drawImage(QRectF(0, 0, shade.width() * _SOFT * ratio, shade.height() * _SOFT * ratio), shade)
+            painter.end()
+        return image
 
     def paint(self, painter: QPainter, region: QRegion) -> None:
         place = self.rect()

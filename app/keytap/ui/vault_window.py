@@ -1067,9 +1067,9 @@ class VaultWindow(QWidget):
         self.setWindowIcon(icons.app_icon())
         self.setObjectName('vault')
         theme.frost(self)
-        # Kikuzakura up close in the bottom right corner, under everything: it sways while the window is the
-        # one in use, and a click on the flower itself closes it, another opens it (suitebloom.py).
-        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 1), nudge=(74, 46), strength=(0.92, 0.6), turns=True)
+        # Kikuzakura up close in the middle, under everything: it sways while the window is the one in use
+        # (suitebloom.py). Drawn dark enough for the words over it, so it isn't dimmed under them.
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(None, 1), strength=(0.95, 0.62), dims=False)
         self.resize(1040, 680)
         self.setMinimumSize(760, 500)
         theme.restyle(self, self._style)

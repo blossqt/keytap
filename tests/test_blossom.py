@@ -17,8 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
 from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QLabel, QLineEdit, QScrollBar, QTextEdit,  # noqa: E402
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QApplication, QLineEdit,  # noqa: E402
+                               QScrollBar, QWidget)
 
 app = QApplication.instance() or QApplication([])
 
@@ -54,134 +54,41 @@ class BlossomTest(unittest.TestCase):
         self.window.show()
         run(150)
 
-    def spots(self, petals=True):
-        """Spots of the window on the flower (or in its place, beside it), with what a click there lands on."""
-        place = self.blossom.rect() & self.window.rect()
-        for y in range(place.top() + 2, place.bottom(), 7):
-            for x in range(place.left() + 2, place.right(), 7):
-                spot = QPoint(x, y)
-                if self.blossom.petal_at(spot) == petals:
-                    yield spot, self.window.childAt(spot) or self.window
-
-    def click(self, spot, target):
-        QTest.mouseClick(target, Qt.LeftButton, Qt.NoModifier, target.mapFrom(self.window, spot))
-
-    def toggles(self, spot, target) -> bool:
-        """Whether a click there closes or opens the flower (with motion off, at once)."""
-        before = self.blossom.clip
-        self.click(spot, target)
-        return self.blossom.clip != before
-
-    @staticmethod
-    def kind(widget) -> str:
-        if isinstance(widget, QAbstractButton):
-            return 'button'
-        if isinstance(widget, QScrollBar):
-            return 'scroll bar'
-        if isinstance(widget, QLineEdit) or isinstance(widget, QTextEdit) or isinstance(widget.parent(), QTextEdit):
-            return 'text'
-        if isinstance(widget, QLabel):
-            return 'label'
-        return 'ground'
-
     def test_it_is_under_everything_and_takes_no_mouse(self):
         bed = self.blossom._bed
         self.assertIs([w for w in self.window.children() if isinstance(w, QWidget)][0], bed)
         self.assertTrue(bed.testAttribute(Qt.WA_TransparentForMouseEvents))
         self.assertEqual(bed.focusPolicy(), Qt.NoFocus)
         self.assertEqual(bed.geometry(), self.blossom.rect())
-        self.assertTrue(self.blossom.turns)
 
-    def test_a_click_on_the_flower_where_nothing_else_is_toggles_it(self):
-        self.motion = False
-        seen = set()
-        for spot, target in self.spots():
-            kind = self.kind(target)
-            if kind in ('ground', 'label') and seen.issuperset({kind}) is False:
-                self.assertTrue(self.toggles(spot, target), (kind, target, spot))
-                seen.add(kind)
-        self.assertEqual(seen, {'ground', 'label'})
-        self.assertEqual(self.copied, [])
-
-    def test_the_locked_page_lets_it_be_clicked_too(self):
-        self.motion = False
-        self.controller.status.state, self.controller.unlocked = 'locked', False
-        self.window.refresh()
-        run(600)                        # the pages' change
-        spot, target = next(self.spots())
-        self.assertTrue(self.toggles(spot, target))
-
-    def test_what_is_over_it_keeps_its_clicks(self):
-        self.motion = False
-        seen = set()
-        page = self.window.details.verticalScrollBar()
-        for spot, _ in list(self.spots()):
-            page.setValue(0)                            # a click on the scroll bar scrolls the page
-            target = self.window.childAt(spot) or self.window
-            kind = self.kind(target)
-            if kind in ('button', 'text', 'scroll bar') and target.isEnabled():
-                if kind == 'button':
-                    target.clicked.disconnect()         # nothing is to be opened in a browser
-                    pressed = []
-                    target.clicked.connect(lambda *_: pressed.append(True))
-                    self.assertFalse(self.toggles(spot, target), (target.toolTip(), spot))
-                    self.assertEqual(pressed, [True])
-                else:
-                    self.assertFalse(self.toggles(spot, target), (kind, target, spot))
-                seen.add(kind)
-        self.assertEqual(seen, {'button', 'text', 'scroll bar'})
-
-    def test_a_press_on_something_disabled_does_nothing(self):
-        """Qt passes it on to the window."""
-        self.motion = False
-        spot, button = next((s, t) for s, t in self.spots() if self.kind(t) == 'button')
-        button.setEnabled(False)
-        self.assertFalse(self.toggles(spot, button))
-
-    def test_a_press_in_a_texts_margin_does_nothing(self):
-        """Qt passes that on to the window too."""
-        self.motion = False
-        spot = next(s for s, t in self.spots() if self.kind(t) == 'ground')
-        note = QTextEdit(self.window)
-        note.setGeometry(spot.x() - 100, spot.y() - 5, 300, 200)
-        note.setViewportMargins(120, 40, 10, 10)
-        note.show()
-        self.assertIs(self.window.childAt(spot), note)
-        self.assertFalse(self.toggles(spot, note))
-
-    def test_a_row_and_the_glass_beside_the_petals_do_nothing(self):
-        self.motion = False
-        view = self.window.list
-        row = view.visualRect(view.model().index(0, 0)).center()
-        self.assertFalse(self.toggles(view.viewport().mapTo(self.window, row), view.viewport()))
-        spot, target = next((s, t) for s, t in self.spots(petals=False) if self.kind(t) == 'ground')
-        self.assertFalse(self.toggles(spot, target))
-
-    def turn(self, way: str, then: str):
-        """One click: closing or opening, a second click midway doing nothing, then the other loop."""
+    def petal(self) -> QPoint:
+        """A spot of the window on the flower, with nothing there that takes a click of its own."""
         blossom = self.blossom
-        blossom.toggle()
-        blossom._timer.stop()           # stepped by hand from here
-        for _ in range(500):
-            if blossom.clip.startswith(way):
-                break
-            blossom.step()
-        self.assertTrue(blossom.clip.startswith(way), blossom.clip)
-        k = int(blossom.clip[-1])
-        blossom.step()
-        midway = (blossom.clip, blossom.at)
-        blossom.toggle()
-        self.assertEqual((blossom.clip, blossom.at, blossom._asked), (*midway, False))
-        for _ in range(500):
-            if blossom.clip == then:
-                break
-            blossom.step()
-        drawings = blossom.drawings
-        self.assertEqual((blossom.clip, blossom.at), (then, (k + 1) * drawings.turn % drawings.clips[then][1]))
+        place = blossom.rect()
+        image = blossom.drawings.image(blossom.clip, blossom.at, suitetheme.is_dark())
+        for y in range(place.top() + 2, min(place.bottom(), self.window.height()), 7):
+            for x in range(place.left() + 2, min(place.right(), self.window.width()), 7):
+                on = image.pixelColor((x - place.x()) * image.width() // place.width(),
+                                      (y - place.y()) * image.height() // place.height())
+                under = self.window.childAt(x, y) or self.window
+                if on.alpha() == 255 and not isinstance(under, (QAbstractButton, QLineEdit, QScrollBar)) \
+                        and not isinstance(under.parent(), QAbstractScrollArea):      # a list's or a text's
+                    return QPoint(x, y)
+        self.fail('no bare petal')
 
-    def test_it_closes_then_opens(self):
-        self.turn('close', 'shut')
-        self.turn('open', 'loop')
+    def test_a_click_on_the_flower_changes_nothing(self):
+        self.motion = False                 # it holds still, so any change would be the click's
+        self.blossom._check()
+        spot, pressed = self.petal(), []
+        self.window.mousePressEvent = lambda event: pressed.append(event.position().toPoint())
+        before = self.blossom.clip, self.blossom.at
+        under = self.window.childAt(spot) or self.window
+        QTest.mouseClick(under, Qt.LeftButton, Qt.NoModifier, under.mapFrom(self.window, spot))
+        run(100)
+        self.assertEqual(pressed, [spot], 'no event filter swallowed the press')
+        self.assertEqual((self.blossom.clip, self.blossom.at), before)
+        self.assertEqual(before[0], 'loop')
+        self.assertEqual(self.copied, [])
 
     def moved(self, ms=500):
         before = (self.blossom.clip, self.blossom.at)

@@ -63,9 +63,9 @@ Copies are kept out of Windows' clipboard history and cleared after 30 seconds.
 An item set to ask for your master password again shows nothing until you
 give it. **Ctrl+L** locks and **Ctrl+R** syncs.
 
-A Kikuzakura blossom in pixel art sways in the bottom right corner, behind the
+A Kikuzakura blossom in pixel art sways in the middle, behind the
 window's contents, while the window is the one in use and the PC is on mains
-power. Click the flower itself to close it, and again to open it.
+power.
 
 ### Changing the vault
 
