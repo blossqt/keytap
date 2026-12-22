@@ -16,6 +16,10 @@ from .vault import Login
 
 LOGIN, NOTE, CARD, IDENTITY, SSH_KEY = 1, 2, 3, 4, 5
 KINDS = (LOGIN, CARD, IDENTITY, NOTE, SSH_KEY)          # in the order Bitwarden lists them
+# What only the vault window shows, each a bw call of its own, so loaded only for it - in this
+# order: the editor waits for the first three.
+EDITOR_EXTRAS = ('folders', 'organizations', 'collections')
+EXTRAS = (*EDITOR_EXTRAS, 'trash', 'archive')
 NAMES = {LOGIN: 'Login', CARD: 'Card', IDENTITY: 'Identity', NOTE: 'Note', SSH_KEY: 'SSH key'}
 PLURALS = {LOGIN: 'Logins', CARD: 'Cards', IDENTITY: 'Identities', NOTE: 'Notes', SSH_KEY: 'SSH keys'}
 GLYPHS = {LOGIN: 'globe', CARD: 'card', IDENTITY: 'person', NOTE: 'note', SSH_KEY: 'terminal'}

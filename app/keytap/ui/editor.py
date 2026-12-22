@@ -269,11 +269,22 @@ class ItemEditor(QDialog):
         self.folder.addItem('No folder', '')
         for folder_id, name in sorted((self.controller.folders or {}).items(), key=lambda f: f[1].lower()):
             self.folder.addItem(name, folder_id)
+        current = _text(self.raw.get('folderId'))
+        if current and self.folder.findData(current) < 0:
+            # Made elsewhere since the list was read, or the list didn't load: it must not be
+            # saved as "No folder".
+            self.folder.addItem('Current folder', current)
         self.folder.setCurrentIndex(max(0, self.folder.findData(_text(self.raw.get('folderId')))))
         part.row('Folder', self.folder)
         organizations = getattr(self.controller, 'organizations', {}) or {}
         self.owner = None
-        if organizations and not self.item_id:
+        listed = {c.get('id') for c in getattr(self.controller, 'collections', []) or []}
+        known = (self.raw.get('organizationId') or '') in {'', *organizations} \
+            and listed.issuperset(self.raw.get('collectionIds') or [])
+        # With either list missing, or a copy's own owner not in them, no choice: the item keeps the
+        # owner and collections it has.
+        if organizations and known and not self.item_id \
+                and self.controller.has_extras('organizations', 'collections'):
             # Who owns a new item: you, or one of your organizations (in at least one of its collections).
             self.owner = QComboBox()
             self.owner.addItem('You', '')
