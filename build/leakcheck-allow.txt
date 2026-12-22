@@ -1,0 +1,10 @@
+# What build/leakcheck.py lets by, one a line. This file is public: ask the owner before adding to it,
+# and never put a private word here.
+sha256:01ea3f4191f8f973abcb601da040879bb49d1bbbd1bf61c0b978d3666dcc5356  # app/keytap/ui/backdrop.jpg: the glass backdrop
+# Made-up addresses in the tests:
+me@gmail.com
+main@gmail.com
+alt@gmail.com
+someone@else.com
+hash@com.instagram.android
+talvicw10tcjk_stqjrl0-uooxrtteckx9q5dfb329e7as4oenxhu0qgqh9uztndk2qx@com.instagram.android  # Instagram's own public app key
