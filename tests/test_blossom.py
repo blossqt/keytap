@@ -1,0 +1,122 @@
+r"""The flower in the vault window's corner: under everything, never in the way, and when it moves -
+offscreen.
+
+    %LOCALAPPDATA%\KeytapBuild\venv\Scripts\python.exe tests\test_blossom.py
+
+Nothing is shown on screen and no real vault is read.
+"""
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='1')
+os.environ.setdefault('QT_QPA_FONTDIR', str(Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
+
+from PySide6.QtCore import QEventLoop, QPoint, Qt, QTimer  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QApplication, QLineEdit,  # noqa: E402
+                               QScrollBar, QWidget)
+
+app = QApplication.instance() or QApplication([])
+
+from keytap.ui import suitebloom, suitetheme  # noqa: E402
+from keytap.ui.vault_window import VaultWindow, sample_controller  # noqa: E402
+from keytap.vault import Login  # noqa: E402
+
+LOGINS = [Login('1', 'GitHub', 'sakura', 'pw-one', uris=tuple(f'https://site{n}.example.com' for n in range(8)))]
+
+
+def run(ms):
+    loop = QEventLoop()
+    QTimer.singleShot(ms, loop.quit)
+    loop.exec()
+
+
+class BlossomTest(unittest.TestCase):
+    def setUp(self):
+        self.battery, self.motion, self.used, self.front = False, True, True, True
+        for owner, name, stand_in in ((suitebloom, 'on_battery', lambda: self.battery),
+                                      (suitebloom, 'in_front', lambda window: self.front),
+                                      (suitetheme, 'motion_on', lambda: self.motion)):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, stand_in)
+        self.controller = sample_controller(list(LOGINS))
+        self.copied = []
+        self.controller.copy = lambda value, label: self.copied.append(label)
+        self.window = VaultWindow(self.controller)
+        self.addCleanup(self.window.close)
+        self.blossom = self.window.blossom
+        # which window is in use, said here: offscreen, that is up to the platform
+        self.window.isActiveWindow = lambda: self.used
+        self.window.show()
+        run(150)
+
+    def test_it_is_under_everything_and_takes_no_mouse(self):
+        bed = self.blossom._bed
+        self.assertIs([w for w in self.window.children() if isinstance(w, QWidget)][0], bed)
+        self.assertTrue(bed.testAttribute(Qt.WA_TransparentForMouseEvents))
+        self.assertEqual(bed.focusPolicy(), Qt.NoFocus)
+        self.assertEqual(bed.geometry(), self.blossom.rect())
+
+    def petal(self) -> QPoint:
+        """A spot of the window on the flower, with nothing there that takes a click of its own."""
+        blossom = self.blossom
+        place = blossom.rect()
+        image = blossom.drawings.image(blossom.clip, blossom.at, suitetheme.is_dark())
+        for y in range(place.top() + 2, min(place.bottom(), self.window.height()), 7):
+            for x in range(place.left() + 2, min(place.right(), self.window.width()), 7):
+                on = image.pixelColor((x - place.x()) * image.width() // place.width(),
+                                      (y - place.y()) * image.height() // place.height())
+                under = self.window.childAt(x, y) or self.window
+                if on.alpha() == 255 and not isinstance(under, (QAbstractButton, QLineEdit, QScrollBar)) \
+                        and not isinstance(under.parent(), QAbstractScrollArea):      # a list's or a text's
+                    return QPoint(x, y)
+        self.fail('no bare petal')
+
+    def test_a_click_on_the_flower_changes_nothing(self):
+        self.motion = False                 # it holds still, so any change would be the click's
+        self.blossom._check()
+        spot, pressed = self.petal(), []
+        self.window.mousePressEvent = lambda event: pressed.append(event.position().toPoint())
+        before = self.blossom.clip, self.blossom.at
+        under = self.window.childAt(spot) or self.window
+        QTest.mouseClick(under, Qt.LeftButton, Qt.NoModifier, under.mapFrom(self.window, spot))
+        run(100)
+        self.assertEqual(pressed, [spot], 'no event filter swallowed the press')
+        self.assertEqual((self.blossom.clip, self.blossom.at), before)
+        self.assertEqual(before[0], 'loop')
+        self.assertEqual(self.copied, [])
+
+    def moved(self, ms=500):
+        before = (self.blossom.clip, self.blossom.at)
+        run(ms)
+        return (self.blossom.clip, self.blossom.at) != before
+
+    def test_it_sways_while_the_window_is_in_use(self):
+        self.assertTrue(self.blossom.moving())
+        self.assertTrue(self.moved())
+
+    def test_still_when_not_in_front_or_on_battery(self):
+        for what, value in (('front', False), ('battery', True), ('used', False)):
+            with self.subTest(what):
+                setattr(self, what, value)
+                self.blossom._check()
+                run(100)
+                self.assertFalse(self.blossom.moving())
+                self.assertFalse(self.moved())
+                setattr(self, what, not value)
+                self.blossom._check()
+                self.assertTrue(self.moved())
+
+    def test_still_with_animations_off(self):
+        self.motion = False
+        self.blossom._check()
+        run(100)
+        self.assertFalse(self.moved())
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

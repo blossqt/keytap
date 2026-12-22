@@ -63,6 +63,10 @@ Copies are kept out of Windows' clipboard history and cleared after 30 seconds.
 An item set to ask for your master password again shows nothing until you
 give it. **Ctrl+L** locks and **Ctrl+R** syncs.
 
+A Kikuzakura blossom in pixel art sways in the middle, behind the
+window's contents, while the window is the one in use and the PC is on mains
+power.
+
 ### Changing the vault
 
 - **New** (Ctrl+N for a login) makes a login, card, identity, note, SSH key
@@ -363,7 +367,7 @@ top of `build\release.py`. The script is Hanami's, copied here.
 
 ## Photo
 
-The cherry blossom faintly behind Keytap's vault and settings windows is a photo by AJ on Unsplash
+The cherry blossom faintly behind Keytap's settings window is a photo by AJ on Unsplash
 (https://unsplash.com/photos/McsNra2VRQQ), used under the Unsplash License.
 
 ## Word list

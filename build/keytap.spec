@@ -40,7 +40,7 @@ a = Analysis(
     [os.path.join(app_dir, 'main.py')],
     pathex=[app_dir],
     binaries=qt_plugin_binaries,
-    datas=[(os.path.join(app_dir, 'keytap', 'ui', 'backdrop.jpg'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-Regular.ttf'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-OFL.txt'), os.path.join('keytap', 'ui')),     # the window's faint photo
+    datas=[(os.path.join(app_dir, 'keytap', 'ui', 'backdrop.jpg'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'blossom.bloom'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-Regular.ttf'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-OFL.txt'), os.path.join('keytap', 'ui')),     # the settings' faint photo, the vault's flower
            (os.path.join(app_dir, 'keytap', 'words.txt'), 'keytap')],          # the generator's passphrase words
     hiddenimports=hiddenimports,
     hookspath=[],
