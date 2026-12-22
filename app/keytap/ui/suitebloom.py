@@ -85,6 +85,8 @@ class _Drawings:
         n = self.clips[clip][0] + at
         raw = zlib.decompress(self._data[self._starts[n]:self._starts[n + 1]])
         count = struct.unpack_from('<H', raw)[0]
+        if len(raw) != 2 + 8 * count + self.width * self.height:        # Qt would read on past its end
+            raise ValueError(f'a frame of {len(raw)} bytes')
         colours = struct.unpack_from(f'<{count}I', raw, 2 if dark else 2 + 4 * count)
         image = QImage(raw[2 + 8 * count:], self.width, self.height, self.width, QImage.Format_Indexed8)
         if box is not None:
@@ -336,7 +338,10 @@ class Blossom(QObject):
         ratio = self._window.devicePixelRatioF()
         painter.save()
         painter.setOpacity(self._strength[0 if theme.is_dark() else 1])
-        painter.drawPixmap(place.topLeft(), self._frame(place, ratio))
+        # On whole pixels of the screen: between them, Qt would lay a part of it elsewhere than the whole.
+        at, on = QPointF(place.topLeft()), painter.deviceTransform().map(QPointF(place.topLeft()))
+        at += QPointF(round(on.x()) - on.x(), round(on.y()) - on.y()) / ratio
+        painter.drawPixmap(at, self._frame(place, ratio))
         painter.restore()
 
 
