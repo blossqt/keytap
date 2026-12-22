@@ -41,7 +41,7 @@ from keytap.ui.vault_window import DOTS, VaultWindow  # noqa: E402
 from keytap.vault import Status, VaultError  # noqa: E402
 from test_items import FakeVault  # noqa: E402
 
-BORROWED = ('unlocked', '_load_extras', '_take_items', '_changed', '_replace', '_vault_job', 'save_item',
+BORROWED = ('unlocked', 'load_extras', 'has_extras', '_next_extra', '_take_extra', '_drop_extras', '_extras_outdated', '_take_items', '_changed', '_replace', '_vault_job', 'save_item',
             'delete_item', 'restore_item', 'archive_item', '_then_reread', 'move_item', 'set_collections',
             'add_attachment', 'save_attachment', 'delete_attachment', 'save_folder', 'delete_folder',
             'remember_generated', 'run_vault', 'reload', '_refresh_vault', '_sync_passkeys', '_keep_logins',
@@ -99,6 +99,8 @@ class EditingTests(unittest.TestCase):
         c.status = Status('unlocked', 'test@example.com', '')
         c.logins, c.items, c.trash, c.archive, c.can_archive = None, None, [], [], True
         c.folders, c.organizations, c.collections, c.generated = {}, {}, [], []
+        c.extras_have, c.extras_failed, c._extras_todo = set(), set(), []
+        c._extras_loading, c._extras_edits = False, 0
         c._generation, c._windows, c._logins_key, c.passkeys_on = 0, {}, None, False
         c.toasts = Toasts()
         c.copied = []
@@ -110,8 +112,8 @@ class EditingTests(unittest.TestCase):
                      'show_sends', 'show_health', 'show_export', 'show_import'):
             setattr(c, name, lambda *a, **k: None)
         c._take_items(items.of(c.vault.items()))
-        c._load_extras()
-        spin(lambda: c.collections)
+        c.load_extras()
+        spin(lambda: not c._extras_loading)
         self.window = VaultWindow(c)
         c._windows['vault'] = self.window
 
@@ -476,12 +478,13 @@ class QuitTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeVault()
         borrowed = ('quit', '_quitting', '_restarting', '_hide_inline', '_clear_clipboard', '_forget_vault',
-                    '_drop_pending', 'copy', '_show_card', 'unlocked')
+                    '_drop_pending', 'copy', '_show_card', 'unlocked',
+                    '_drop_extras')
         c = self.c = type('Quitting', (QObject,), {name: vars(Controller)[name] for name in borrowed})()
         c.vault, c.logins, c._copied = self.fake.vault, [], ''
         c.items, c.trash, c.archive, c.collections, c.generated = [1], [2], [3], [4], [('made', 0)]
         c.folders, c.organizations, c._check, c._logins_key = {'f': 'F'}, {'o': 'O'}, (b's', b'h'), b'key'
-        c.card, c._pending, c._generation = None, None, 0
+        c.card, c._pending, c._generation, c._extras_edits = None, None, 0, 0
         self.forgotten = []
         c._windows = {'vault': SimpleNamespace(_forget=lambda: self.forgotten.append(True))}
         nothing = SimpleNamespace(take_escape=lambda on: None, clear=lambda: None, stop=lambda: None,

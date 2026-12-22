@@ -495,12 +495,11 @@ class Details(QScrollArea):
         names.setSpacing(16)                        # a serif title and the line under it: 16, as everywhere
         names.addStretch(1)
         names.addWidget(_Text(item.name, theme.serif(17)))
-        state = 'In the trash' if item.deleted else 'Archived' if item.archived else ''
-        where = ' · '.join(part for part in (state, '★ Favourite' if item.favorite else '', folder, owner) if part)
-        if where:
-            folder_line = _label(where, 9, role='dim')
-            folder_line.setWordWrap(True)
-            names.addWidget(folder_line)
+        self._where = _label('', 9, role='dim')
+        self._where.setParent(page)     # without one, showing it would open a window of its own
+        self._where.setWordWrap(True)
+        names.addWidget(self._where)
+        self.place(item, folder, owner)
         names.addStretch(1)
         head.addLayout(names, 1)
         layout.addLayout(head)
@@ -530,6 +529,14 @@ class Details(QScrollArea):
             layout.addWidget(hint)
         layout.addStretch(1)
         self._build(page)
+
+    def place(self, item, folder: str, owner: str) -> None:
+        """The line under the name. Set on its own, as the folder's and organization's names can
+        arrive after the item is drawn - redrawing all would hide a password just shown."""
+        state = 'In the trash' if item.deleted else 'Archived' if item.archived else ''
+        where = ' · '.join(part for part in (state, '★ Favourite' if item.favorite else '', folder, owner) if part)
+        self._where.setText(where)
+        self._where.setHidden(not where)
 
     # ------------------------------------------------------------------ what can be done
 
@@ -577,8 +584,12 @@ class Details(QScrollArea):
                        lambda: act('attach', self.item))
         if item.organization_id:
             menu.addAction('Collections…', lambda: act('collections', self.item))
-        elif getattr(self.owner.controller, 'organizations', None):
-            menu.addAction('Move to an organization…', lambda: act('move', self.item))
+        else:
+            # Offered until it is known there is no organization - decided as the menu opens.
+            c = self.owner.controller
+            move = menu.addAction('Move to an organization…', lambda: act('move', self.item))
+            menu.aboutToShow.connect(
+                lambda: move.setVisible(bool(c.organizations) or not c.has_extras('organizations')))
         menu.addAction(QIcon(icons.glyph('external', theme.colors().text, 16, 1.7)), "Open in Bitwarden's web vault",
                        lambda: act('web', self.item))
         menu.addSeparator()
@@ -985,6 +996,9 @@ class CollectionsDialog(QDialog):
         organizations = controller.organizations or {}
         for org_id, name in organizations.items():
             self.org.addItem(name, org_id)
+        self._home = item.organization_id
+        if not moving and self.org.findData(self._home) < 0:
+            self.org.addItem('Current organization', self._home)    # never another's collections
         self.org.setCurrentIndex(max(0, self.org.findData(item.organization_id)))
         self.org.setVisible(moving)
         layout.addWidget(self.org)
@@ -1016,6 +1030,9 @@ class CollectionsDialog(QDialog):
     def chosen(self) -> tuple[str, list[str]]:
         ids = [self.list.item(n).data(Qt.UserRole) for n in range(self.list.count())
                if self.list.item(n).checkState() == Qt.Checked]
+        if self.org.currentData() == self._home:
+            # Those it is in that the list lacks (new since it was read, say) stay: not unticked.
+            ids += sorted(self._chosen - {c.get('id') for c in self.controller.collections or []})
         return self.org.currentData() or '', ids
 
     def _done(self) -> None:
@@ -1042,7 +1059,9 @@ class VaultWindow(QWidget):
         super().__init__()
         self.controller = controller
         self._want = ''               # an item to choose once it is listed (one just made, say)
-        self._shown = None            # (item, folder, owner, any organizations) on the right
+        self._shown = None            # the item on the right, as drawn
+        self._waiting = None          # (parts, then, anyway): asked for before what it needs was loaded
+        self._going_on = False        # ...and now running, with what there is
         self.setWindowTitle('Keytap')
         self.setWindowIcon(icons.app_icon())
         self.setObjectName('vault')
@@ -1269,6 +1288,7 @@ class VaultWindow(QWidget):
                 self.search.setFocus()
             self._fill_filters()
             self._fill_list()
+            self._go_on()
             return
         self._forget()
         if state == 'locked':
@@ -1300,7 +1320,39 @@ class VaultWindow(QWidget):
         self.list.clear()
         self.details.clear()
         self._shown = None
+        self._waiting = None
         self.search.clear()
+
+    def _needing(self, parts: tuple[str, ...], then, anyway: bool = False) -> bool:
+        """Whether then() has to wait for those parts of the vault: it runs once they are here
+        (_go_on) - or, anyway, once each has arrived or failed."""
+        if self._going_on or self.controller.has_extras(*parts):
+            return False
+        self._waiting = (parts, then, anyway)
+        self.controller.toasts.show('Loading from your vault…', 'It opens in a moment.')
+        self.controller.load_extras()
+        return True
+
+    def _go_on(self) -> None:
+        if self._waiting is None:
+            return
+        parts, then, anyway = self._waiting
+        c = self.controller
+        missing = [part for part in parts if not c.has_extras(part)]
+        failed = c.extras_failed.intersection(missing)
+        if failed and not anyway:
+            self._waiting = None
+            self.problem('Could not load your organizations', 'Try again.')
+        elif len(failed) == len(missing):
+            self._waiting = None
+
+            def go():
+                self._going_on = True
+                try:
+                    then()
+                finally:
+                    self._going_on = False
+            QTimer.singleShot(0, self, go)
 
     def _live(self) -> list:
         return list(self.controller.items or [])
@@ -1317,7 +1369,9 @@ class VaultWindow(QWidget):
         for kind in kinds.KINDS:
             entries.append((('kind', str(kind)), kinds.GLYPHS[kind], kinds.PLURALS[kind],
                             sum(item.type == kind for item in live)))
-        if folders:
+        if not c.has_extras('folders'):
+            entries.append('Folders not loaded' if 'folders' in c.extras_failed else 'Loading folders…')
+        if folders and c.has_extras('folders'):
             entries.append('Folders')
             for folder_id, name in sorted(folders.items(), key=lambda entry: entry[1].lower()):
                 entries.append((('folder', folder_id), 'folder', name, sum(i.folder_id == folder_id for i in live)))
@@ -1334,8 +1388,9 @@ class VaultWindow(QWidget):
                 entries.append((('collection', cid), 'grid', name, sum(cid in item.collection_ids for item in live)))
         entries.append('')
         if getattr(c, 'can_archive', True) or c.archive:
-            entries.append((('archive', ''), 'archive', 'Archive', len(c.archive or [])))
-        entries.append((('trash', ''), 'trash', 'Trash', len(c.trash or [])))
+            entries.append((('archive', ''), 'archive', 'Archive',
+                            len(c.archive or []) if c.has_extras('archive') else None))
+        entries.append((('trash', ''), 'trash', 'Trash', len(c.trash or []) if c.has_extras('trash') else None))
 
         self.filters.blockSignals(True)
         self.filters.clear()
@@ -1361,6 +1416,8 @@ class VaultWindow(QWidget):
         return tuple(key) if key else ('all', '')
 
     def _filter_changed(self) -> None:
+        if self._filter()[0] in ('trash', 'archive') and not self.controller.has_extras(self._filter()[0]):
+            self.controller.load_extras()           # again, should it have failed
         self._fill_list()
 
     def _fill_list(self) -> None:
@@ -1374,7 +1431,10 @@ class VaultWindow(QWidget):
         shown = sorted((item for item in source if keep(item) and item.matches(words)),
                        key=lambda item: (item.name.lower(), item.subtitle.lower()))
         current = self._want or (self.details.item.id if self.details.item is not None else '')
-        waiting = c.items is None and kind not in ('trash', 'archive')
+        apart = kind in ('trash', 'archive')
+        unknown = apart and not c.has_extras(kind)
+        failed = unknown and kind in c.extras_failed
+        waiting = (unknown and not failed) if apart else c.items is None
         self.loading.setVisible(waiting)
         self.list.setVisible(not waiting)
         self.list.blockSignals(True)
@@ -1385,6 +1445,8 @@ class VaultWindow(QWidget):
         total = len(source)
         noun = 'item' if total == 1 else 'items'
         self.count.setText(f'{len(shown)} of {total} {noun}' if len(shown) != total else f'{total} {noun}')
+        if unknown:
+            self.count.setText('Could not load. Sync to try again.' if failed else 'Loading…')
         self._show_current()
 
     def _show_current(self, again: bool = False) -> None:
@@ -1395,11 +1457,10 @@ class VaultWindow(QWidget):
         c = self.controller
         folder = (c.folders or {}).get(item.folder_id, '') if item else ''
         owner = (c.organizations or {}).get(item.organization_id, '') if item and item.organization_id else ''
-        shown = (item, folder, owner, bool(c.organizations))     # its menu offers a move to one
-        before, self._shown = self._shown, shown
-        if (not again and item is not None and before is not None and before[0] is not None
-                and before[1:] == shown[1:] and _as_shown(before[0]) == _as_shown(item)):
+        before, self._shown = self._shown, item
+        if not again and item is not None and before is not None and _as_shown(before) == _as_shown(item):
             self.details.item = item      # what its buttons act on: the item as bw last gave it
+            self.details.place(item, folder, owner)
             return
         self.details.show_item(item, folder, owner)
 
@@ -1468,6 +1529,15 @@ class VaultWindow(QWidget):
         if item.partial:
             self.problem('Vault is unlocking', 'Bitwarden is still unlocking the vault. Try again in a few seconds.')
             return
+        # An item keeps its owner when edited, so only its folder's list matters. A move needs
+        # the organization's lists; the editor makes do without what failed to load.
+        parts = {'edit': ('folders',), 'clone': kinds.EDITOR_EXTRAS,
+                 'move': ('organizations', 'collections'), 'collections': ('organizations', 'collections')}.get(name)
+        if parts and self._needing(parts, lambda: self._act_on(name, item.id), anyway=name in ('edit', 'clone')):
+            return
+        if name == 'move' and not c.organizations:
+            self.problem('No organization', 'This account is not in an organization.')
+            return
         if name == 'edit':
             self._confirmed(item, lambda: self._edit(item.editable(), item.id))
         elif name == 'clone':
@@ -1514,6 +1584,13 @@ class VaultWindow(QWidget):
         elif name == 'web':
             QDesktopServices.openUrl(QUrl(self.edit_url(item)))
 
+    def _act_on(self, name: str, item_id: str) -> None:
+        """act() after a wait, on the item as it is by now - nothing, should it have gone."""
+        c = self.controller
+        found = next((i for i in [*self._live(), *c.archive] if i.id == item_id), None)     # not one since trashed
+        if found is not None:
+            self.act(name, found)
+
     def _ask(self, question: str, detail: str, yes: str) -> bool:
         box = QMessageBox(QMessageBox.Question, 'Keytap', question, QMessageBox.Cancel, self)
         box.setInformativeText(detail)
@@ -1532,7 +1609,8 @@ class VaultWindow(QWidget):
 
     def new_item(self, kind: int, name: str = '', uris: tuple[str, ...] = ()) -> None:
         """The editor, for a new item of that kind - in the folder chosen on the left, if one is."""
-        if not self.controller.unlocked:
+        if not self.controller.unlocked or \
+                self._needing(kinds.EDITOR_EXTRAS, lambda: self.new_item(kind, name, uris), anyway=True):
             return
         where, value = self._filter()
         raw = kinds.blank(kind, name, value if where == 'folder' else '')
@@ -1649,6 +1727,7 @@ def sample_controller(logins, folders=None):
     return SimpleNamespace(status=status, unlocked=True, logins=logins, folders=folders or {},
                            items=[Item.from_login(login) for login in logins], trash=[], archive=[],
                            can_archive=True, organizations={}, collections=[],
+                           extras_failed=set(), has_extras=lambda *a: True, load_extras=noop,
                            settings=SimpleNamespace(hotkeys={'type': 'Ctrl+Alt+A', 'pick': 'Ctrl+Alt+Shift+A'},
                                                     generator={}),
                            copy=noop, lock=noop, sync=noop, show_settings=noop, show_sign_in=noop,

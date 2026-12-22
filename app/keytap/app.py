@@ -54,6 +54,7 @@ JUST_TYPED_SECONDS = 300           # a username-first sign-in's password page of
 # A page address that says it is a sign-in: accounts.google.com/v3/signin/identifier, login.live.com
 _SIGN_IN_WORDS = ('signin', 'sign-in', 'sign_in', 'login', 'log-in', 'logon', 'auth', 'identifier', 'account')
 SYNC_MINUTES = 30
+GAME_SYNC_AFTER = 5000             # ms after a game leaves the front, the sync held back for it runs
 QUIT_SECONDS = 10                  # quitting waits this long for bw, unless it is saving
 TAKEOVER_SECONDS = 30              # a new Keytap waits this long for the one before it to go
 
@@ -94,6 +95,13 @@ class Controller(QObject):
         self.folders: dict[str, str] = {}
         self.organizations: dict[str, str] = {}
         self.collections: list[dict] = []
+        # Which of items.EXTRAS are loaded: one that isn't is unknown, not empty.
+        self.extras_have: set[str] = set()
+        self.extras_failed: set[str] = set()
+        self._extras_todo: list[str] = []
+        self._extras_loading = False
+        self._extras_edits = 0           # one more when what is being read is out of date
+        self._sync_due = False           # a timed sync held back for a game
         self.generated: list[tuple[str, float]] = []      # what the generator made since unlocking
         self.hotkey_problems: dict[str, str] = {}
         self.card = None               # the picker or unlock card on screen, if any
@@ -119,7 +127,8 @@ class Controller(QObject):
         self._idle.timeout.connect(self._check_idle)
         self._idle.start()
         self._syncer = QTimer(self, interval=SYNC_MINUTES * 60_000)
-        self._syncer.timeout.connect(lambda: self.sync(quiet=True))
+        self._syncer.timeout.connect(self._timed_sync)
+        theme.on_game(self._game_changed)
         self._clipboard = QTimer(self, singleShot=True, interval=CLIPBOARD_SECONDS * 1000)
         self._clipboard.timeout.connect(self._clear_clipboard)
 
@@ -715,42 +724,80 @@ class Controller(QObject):
                   f'passkeys: Windows did not take the list: {error}', flush=True)
         background.run(lambda: provider.sync_credentials(keys), done)
 
-    def _load_extras(self) -> None:
-        """What the vault window shows besides the items in use: folders, the trash, the archive, the
-        organizations and their collections - after the items, as each is a bw call of its own."""
-        generation = self._generation
+    def has_extras(self, *names: str) -> bool:
+        return self.extras_have.issuperset(names)
 
-        def folders(found, error):           # first, as the window lists them
-            if error is None and generation == self._generation and self.unlocked:
-                self.folders = found
-                self._refresh_vault()
-                background.run(work, done)
+    def load_extras(self, again: bool = False) -> None:
+        """For the vault window: whatever of items.EXTRAS isn't loaded - or, again, all of it, what is
+        there staying until the new arrives. One bw call at a time, after the items."""
+        if not self.unlocked or not self.vault.unlocked:
+            return                  # not yet: the sync after unlocking comes back to it
+        if again:
+            self._extras_edits += 1
+            self._extras_todo = list(items.EXTRAS)
+        else:
+            self._extras_todo += [n for n in items.EXTRAS if n not in self.extras_have and n not in self._extras_todo]
+        self.extras_failed.difference_update(self._extras_todo)
+        if not self._extras_loading:
+            self._next_extra()
 
-        def work():
-            found = {}
-            for name, call in (('trash', lambda: items.of(self.vault.items(trash=True))),
-                               ('archive', lambda: items.of(self.vault.items(archived=True))),
-                               ('organizations', self.vault.organizations), ('collections', self.vault.collections)):
-                try:
-                    found[name] = call()
-                except VaultError as error:          # an older server, say: the rest still comes
-                    print(f'vault: no {name}: {error}', flush=True)
-            return found
+    def _next_extra(self) -> None:
+        self._extras_loading = bool(self._extras_todo)
+        if not self._extras_todo:
+            return
+        name = self._extras_todo[0]
+        generation, edits = self._generation, self._extras_edits
+        call = {'folders': self.vault.folders, 'organizations': self.vault.organizations,
+                'collections': self.vault.collections,
+                'trash': lambda: items.of(self.vault.items(trash=True)),
+                'archive': lambda: items.of(self.vault.items(archived=True))}[name]
 
         def done(found, error):
-            if error is not None or generation != self._generation or not self.unlocked:
+            if generation != self._generation or not self.unlocked:
+                return              # locked since: dropped, and no more asked for
+            if edits != self._extras_edits:
+                self._next_extra()  # changed or synced while bw read: read afresh
                 return
-            self.trash = found.get('trash', [])
-            archived = found.get('archive')
-            if archived is not None:
-                # Without Premium, bw ignores --archived and lists what is in use instead.
-                self.can_archive = all(item.archived for item in archived)
-                self.archive = archived if self.can_archive else []
-            self.organizations = {str(o['id']): str(o.get('name') or '') for o in found.get('organizations', [])
-                                  if o.get('id')}
-            self.collections = found.get('collections', [])
-            self._refresh_vault()
-        background.run(self.vault.folders, folders)
+            self._extras_todo.pop(0)
+            if error is not None:                   # an older server, say: the rest still comes
+                print(f'vault: no {name}: {error}', flush=True)
+                self.extras_failed.add(name)
+            else:
+                self._take_extra(name, found)
+            # Not after each: the window redraws its whole list.
+            if error is not None or name in ('folders', 'collections') or not self._extras_todo:
+                self._refresh_vault()
+            self._next_extra()
+        background.run(call, done)
+
+    def _take_extra(self, name: str, found) -> None:
+        if name == 'folders':
+            self.folders = found
+        elif name == 'organizations':
+            self.organizations = {str(o['id']): str(o.get('name') or '') for o in found if o.get('id')}
+        elif name == 'collections':
+            self.collections = found
+        elif name == 'trash':
+            self.trash = found
+        else:
+            # Without Premium, bw ignores --archived and lists what is in use instead.
+            self.can_archive = all(item.archived for item in found)
+            self.archive = found if self.can_archive else []
+        self.extras_have.add(name)
+
+    def _drop_extras(self) -> None:
+        self.trash, self.archive, self.collections = [], [], []
+        self.folders, self.organizations = {}, {}
+        self.extras_have, self.extras_failed, self._extras_todo = set(), set(), []
+        self._extras_edits += 1
+
+    def _extras_outdated(self) -> None:
+        """The vault was read again: the vault window, if open, reads the rest again too; else it is
+        let go, for the window to load when next opened."""
+        if 'vault' in self._windows:
+            self.load_extras(again=True)
+        else:
+            self._drop_extras()
 
     def _take_items(self, found: list[Item]) -> None:
         """The vault's items as bw listed them (made into Items off the UI thread: 3,000 took 20 ms):
@@ -761,6 +808,7 @@ class Controller(QObject):
 
     def _changed(self) -> None:
         """Something in the vault was made or changed here: everything that follows the vault, now."""
+        self._extras_edits += 1
         self._take_items(self.items or [])
         self._refresh_vault()
         self._sync_passkeys()
@@ -856,6 +904,7 @@ class Controller(QObject):
 
     def save_folder(self, name: str, folder_id: str = '', done=None) -> None:
         def saved(folder):
+            self._extras_edits += 1
             self.folders = dict(self.folders, **{str(folder.get('id') or folder_id): name})
             self._refresh_vault()
             return folder
@@ -864,8 +913,9 @@ class Controller(QObject):
     def delete_folder(self, folder_id: str, done=None) -> None:
         def gone(_):
             self.folders = {key: value for key, value in self.folders.items() if key != folder_id}
-            self.items = [Item(dict(i.raw, folderId=None)) if i.folder_id == folder_id else i
-                          for i in self.items or []]
+            for part in ('items', 'archive', 'trash'):
+                setattr(self, part, [Item(dict(i.raw, folderId=None)) if i.folder_id == folder_id else i
+                                     for i in getattr(self, part) or []])
             self._changed()
         self._vault_job(lambda: self.vault.delete_folder(folder_id), gone, done)
 
@@ -925,7 +975,7 @@ class Controller(QObject):
         def found(read):
             self.items = read
             self._changed()
-            self._load_extras()
+            self._extras_outdated()
         self._vault_job(lambda: items.of(self.vault.items()), found, None)
 
     def confirm(self, login: Login | None, then, near_hwnd: int | None = None, cancelled=None, detail: str = ''):
@@ -964,8 +1014,10 @@ class Controller(QObject):
         """All that came of the vault, out of memory and away: locking, and quitting."""
         self.logins = None
         self.items = None
-        self.trash, self.archive, self.collections, self.generated = [], [], [], []
-        self.folders, self.organizations = {}, {}
+        self._drop_extras()
+        self._extras_loading = self._sync_due = False
+        self.can_archive = True          # the next account's may differ
+        self.generated = []
         for name in TOOL_WINDOWS:          # the generator's history, Sends, the health report...
             window = self._windows.pop(name, None)
             if window is not None:
@@ -992,9 +1044,29 @@ class Controller(QObject):
             self._set_state('locked')
         background.run(lambda: self.vault.lock(session))
 
+    def _timed_sync(self) -> None:
+        """The half-hourly sync: not while a game is in front, as its bw calls take the processor
+        for seconds. One asked for by hand, and unlocking, don't wait."""
+        if not self.unlocked:
+            return
+        if theme.quiet_now():
+            self._sync_due = True
+            return
+        self.sync(quiet=True)
+
+    def _game_changed(self, quiet: bool) -> None:
+        if not quiet and self._sync_due:
+            # A moment later: a game left for a second, or still closing, is let be.
+            QTimer.singleShot(GAME_SYNC_AFTER, self._sync_held_back)
+
+    def _sync_held_back(self) -> None:
+        if self._sync_due:
+            self._timed_sync()
+
     def sync(self, quiet: bool = False) -> None:
         if not self.unlocked:
             return
+        self._sync_due = False
 
         generation = self._generation
 
@@ -1008,11 +1080,11 @@ class Controller(QObject):
             if error is not None:
                 if not quiet:
                     self.toasts.show('Could not sync', f'{str(error).rstrip(".")}. Using the copy on this PC.', error=True)
-                self._load_extras()            # from the copy on this PC, then
+                self._extras_outdated()        # from the copy on this PC, then
                 return
             self._take_items(found)
             self._refresh_vault()
-            self._load_extras()
+            self._extras_outdated()
             self._sync_passkeys()
             self._keep_logins()
             if not quiet:
@@ -1234,8 +1306,10 @@ class Controller(QObject):
         """Keytap's own window: the vault, or its lock screen."""
         if self._bring_back('vault'):
             self._refresh_vault()
+            self.load_extras()
             return
         self._keep('vault', VaultWindow(self))
+        self.load_extras()               # the logins show at once, the rest as it arrives
         window = self._windows.get('vault')
         if window is not None and self.status.state == 'locked' and self.hello_on():
             # Opened by hand while locked: straight to Windows Hello, as Bitwarden's app does.
@@ -1580,7 +1654,9 @@ def self_test(argv: list[str]) -> int:
         from . import generator, sshkey
         from .ui.editor import ItemEditor
         ItemEditor(sample_controller(sample), items.blank(items.LOGIN, 'Example')).grab()
-        if len(generator.passphrase().split('-')) != 6 or not sshkey.new_key()['keyFingerprint']:
+        # Counted between spaces: a few of the EFF words have a hyphen in them (t-shirt, yo-yo), so
+        # splitting on Bitwarden's '-' now and then counted one word as two.
+        if len(generator.passphrase({'separator': ' '}).split(' ')) != 6 or not sshkey.new_key()['keyFingerprint']:
             raise RuntimeError('the generator is broken')
         problem = focus.probe()
         if problem:
