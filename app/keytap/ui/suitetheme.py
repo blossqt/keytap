@@ -603,6 +603,8 @@ def _acrylic_like() -> QColor:
 WALL_SHARE = 0.5          # how far the glass's tint leans to the wallpaper's hue, at its own lightness
 _wall: QColor | None = None
 _wall_seen: tuple = ()
+_wall_asked = 0                 # counts the wallpapers looked at: only the newest's colour is taken
+_wall_reader = None
 
 
 def walled(color: QColor) -> QColor:
@@ -853,7 +855,7 @@ def _engine_wallpaper() -> str:
 def _look_at_wall() -> None:
     """Take the wallpaper's colour again if its picture changed: every minute, never while a game
     is in front, and only on real screens. A change repaints the glass."""
-    global _wall, _wall_seen
+    global _wall_seen, _wall_asked, _wall_reader
     if QGuiApplication.platformName() != 'windows' or os.environ.get('SUITE_WALL') == '0' or quiet_now():
         return
     path = _wallpaper()
@@ -867,14 +869,52 @@ def _look_at_wall() -> None:
     _wall_seen = seen
     if not first:
         _refresh_kept_clear()
-    color = None
-    if path:
-        picture = QImage(path)
-        if not picture.isNull():
-            color = QColor(picture.scaled(1, 1, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).pixel(0, 0))
-    else:
+    _wall_asked += 1
+    if not path:
         bgr = ctypes.windll.user32.GetSysColor(1)        # COLOR_DESKTOP, a plain colour
-        color = QColor(bgr & 0xFF, (bgr >> 8) & 0xFF, (bgr >> 16) & 0xFF)
+        _set_wall(_wall_asked, QColor(bgr & 0xFF, (bgr >> 8) & 0xFF, (bgr >> 16) & 0xFF))
+        return
+    # Read on a thread of its own: decoding a big photo on the windows' thread was a stutter.
+    if _wall_reader is None:
+        _wall_reader = _WallReader()
+    threading.Thread(target=_wall_reader.read, args=(_wall_asked, path), name='suite-wall', daemon=True).start()
+
+
+def _wall_colour(path: str) -> QColor | None:
+    """A picture's average colour, or None if it can't be read. Off the windows' thread: images only.
+    Read small - a JPEG is then decoded small too; other formats are read whole, then shrunk."""
+    reader = QImageReader(path)
+    reader.setScaledSize(QSize(64, 64))
+    picture = reader.read()
+    if picture.isNull():
+        return None
+    return QColor(picture.scaled(1, 1, Qt.IgnoreAspectRatio, Qt.SmoothTransformation).pixel(0, 0))
+
+
+class _WallReader(QObject):
+    """Hands a wallpaper's colour from the thread that read it to the windows' thread."""
+
+    _done = Signal(int, object)
+
+    def __init__(self):
+        super().__init__()
+        self._done.connect(_set_wall)
+
+    def read(self, asked: int, path: str) -> None:
+        try:
+            colour = _wall_colour(path)
+        except Exception:  # noqa: BLE001 - no colour, then
+            colour = None
+        try:
+            self._done.emit(asked, colour)
+        except RuntimeError:            # the app is closing
+            pass
+
+
+def _set_wall(asked: int, color: QColor | None) -> None:
+    global _wall
+    if asked != _wall_asked:
+        return                          # a newer wallpaper's answer is on its way, or in already
     if color != _wall:
         _wall = color
         _suite_changed()
@@ -1219,7 +1259,7 @@ def paint_shadow(painter, rect, radius: float, depth: int, color: QColor) -> Non
     """A soft shadow, as rings of fading rounded rectangles around rect - drawn once into a picture
     and kept (_SHADOWS), as the same shadow is asked for every frame: the edge panel's app buttons
     drew their six rings each, every frame of its slide, a quarter of its windows' thread's time on
-    the test laptop (2026-12-20). Drawn as before where a picture can't stand in for it exactly: a
+    a laptop (2026-12-20). Drawn as before where a picture can't stand in for it exactly: a
     turned or sheared painter, or one drawing faint (the rings' overlaps add up otherwise)."""
     t = painter.deviceTransform()
     scale = t.m11()
@@ -2051,8 +2091,10 @@ class _Frosting(QObject):
             if glass_on():
                 painter = QPainter(obj)
                 painter.setClipRegion(event.region())    # the parts asked for: a rim repaint is its band, not the whole window
-                _paint_bridge(painter, obj)
-                painter.fillRect(event.rect(), veil())      # frosted: Windows' blur under a plain tint, no rim
+                tint = veil()
+                if not _paint_veiled_bridge(painter, obj, tint):
+                    _paint_bridge(painter, obj)
+                    painter.fillRect(event.rect(), tint)   # frosted: Windows' blur under a plain tint, no rim
                 painter.end()
             if getattr(obj, '_suite_backdrop', None):
                 return _paint_backdrop(obj, event)
@@ -2094,7 +2136,7 @@ class _Frosting(QObject):
         return False
 
 
-_HELD_PICTURES = ('_suite_shot', '_suite_clean', '_suite_lens', '_suite_bridge', '_suite_backdrop_pixmap')
+_HELD_PICTURES = ('_suite_shot', '_suite_clean', '_suite_lens', '_suite_bridge', '_suite_veiled', '_suite_backdrop_pixmap')
 
 
 def _let_go(window: QWidget) -> None:
@@ -2135,6 +2177,7 @@ def _bridge_from(window: QWidget, shot: QPixmap) -> None:
     painter.fillRect(QRectF(0, 0, glass.width(), glass.height()), _acrylic_like())
     painter.end()
     window._suite_bridge = glass
+    window._suite_veiled = None
     window._suite_bridge_opacity = 1.0
     ref = weakref.ref(window)
 
@@ -2159,9 +2202,31 @@ def _bridge_from(window: QWidget, shot: QPixmap) -> None:
     def done(w) -> None:
         if getattr(w, '_suite_bridge', None) is glass:
             w._suite_bridge = None
+            w._suite_veiled = None
             w.update()
 
     QTimer.singleShot(_BRIDGE_HOLD, fade)
+
+
+def _paint_veiled_bridge(painter, window: QWidget, tint: QColor) -> bool:
+    """The bridge and the veil over it as one picture, while the bridge is at full strength (its
+    first 1.2 s): each paint then is one blit, not a blit and a blend over the same pixels - paints
+    of a window opening, as its parts rise, were 40% of the windows' thread on a laptop on battery
+    (2026-12-20). False (nothing drawn) when the bridge is gone or fading: drawn as ever."""
+    glass = getattr(window, '_suite_bridge', None)
+    if glass is None or window._suite_bridge_opacity < 1.0:
+        return False
+    key = (id(glass), tint.rgba(), glass.width(), glass.height())
+    kept = getattr(window, '_suite_veiled', None)
+    if kept is None or kept[0] != key:
+        picture = glass.copy()
+        picture.setDevicePixelRatio(glass.devicePixelRatio())
+        over = QPainter(picture)
+        over.fillRect(QRectF(picture.rect()), tint)
+        over.end()
+        kept = window._suite_veiled = (key, picture)
+    painter.drawPixmap(0, 0, kept[1])
+    return True
 
 
 def _paint_bridge(painter, window: QWidget) -> None:
@@ -3792,7 +3857,7 @@ class _Rise(QGraphicsEffect):
             return
         # The part is drawn once and that picture moved: drawing it anew each frame laid out all
         # its words again every frame, and a window's sections rising took a fifth of the windows'
-        # thread as it opened on the test laptop (2026-12-20). A part changing meanwhile shows so at the
+        # thread as it opened on a laptop (2026-12-20). A part changing meanwhile shows so at the
         # end of its rise, a few frames later; one that changes size is drawn again.
         size = self.sourceBoundingRect(Qt.LogicalCoordinates).size().toSize()
         pixmap = self._shot

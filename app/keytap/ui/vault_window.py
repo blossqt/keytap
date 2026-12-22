@@ -545,7 +545,7 @@ class Details(QScrollArea):
             if primary:
                 made.setProperty('role', 'primary')
             made.setToolTip(tip)
-            made.clicked.connect(lambda: act(name, item))
+            made.clicked.connect(lambda: act(name, self.item))
             row.addWidget(made)
             return made
 
@@ -569,20 +569,20 @@ class Details(QScrollArea):
         more.setCursor(Qt.PointingHandCursor)
         more.setPopupMode(QToolButton.InstantPopup)
         menu = QMenu(more)
-        menu.addAction(QIcon(icons.glyph('copy', theme.colors().text, 16, 1.7)), 'Clone', lambda: act('clone', item))
+        menu.addAction(QIcon(icons.glyph('copy', theme.colors().text, 16, 1.7)), 'Clone', lambda: act('clone', self.item))
         if not item.archived:
             menu.addAction(QIcon(icons.glyph('archive', theme.colors().text, 16, 1.7)), 'Archive',
-                           lambda: act('archive', item))
+                           lambda: act('archive', self.item))
         menu.addAction(QIcon(icons.glyph('clip', theme.colors().text, 16, 1.7)), 'Attach a file…',
-                       lambda: act('attach', item))
+                       lambda: act('attach', self.item))
         if item.organization_id:
-            menu.addAction('Collections…', lambda: act('collections', item))
+            menu.addAction('Collections…', lambda: act('collections', self.item))
         elif getattr(self.owner.controller, 'organizations', None):
-            menu.addAction('Move to an organization…', lambda: act('move', item))
+            menu.addAction('Move to an organization…', lambda: act('move', self.item))
         menu.addAction(QIcon(icons.glyph('external', theme.colors().text, 16, 1.7)), "Open in Bitwarden's web vault",
-                       lambda: act('web', item))
+                       lambda: act('web', self.item))
         menu.addSeparator()
-        menu.addAction(QIcon(icons.glyph('trash', theme.colors().text, 16, 1.7)), 'Delete', lambda: act('delete', item))
+        menu.addAction(QIcon(icons.glyph('trash', theme.colors().text, 16, 1.7)), 'Delete', lambda: act('delete', self.item))
         more.setMenu(menu)
         row.addWidget(more)
         row.addStretch(1)
@@ -715,11 +715,11 @@ class Details(QScrollArea):
             line.addWidget(_label(str(attachment.get('fileName') or 'file'), 9.5), 1)
             line.addWidget(_label(str(attachment.get('sizeName') or ''), 8.5, role='dim'))
             save = _Field._button('download', 'Save a copy…')
-            save.clicked.connect(lambda _=False, a=attachment: self.owner.act('save_attachment', item, a))
+            save.clicked.connect(lambda _=False, a=attachment: self.owner.act('save_attachment', self.item, a))
             line.addWidget(save)
             if not item.deleted:
                 remove = _Field._button('trash', 'Delete it')
-                remove.clicked.connect(lambda _=False, a=attachment: self.owner.act('delete_attachment', item, a))
+                remove.clicked.connect(lambda _=False, a=attachment: self.owner.act('delete_attachment', self.item, a))
                 line.addWidget(remove)
             part.add(row)
         return part
@@ -800,7 +800,7 @@ class Details(QScrollArea):
         ask = QPushButton("Confirm it's you")
         ask.setProperty('role', 'primary')
         ask.setCursor(Qt.PointingHandCursor)
-        ask.clicked.connect(lambda: self.confirm.emit(item))
+        ask.clicked.connect(lambda: self.confirm.emit(self.item))
         layout.addWidget(ask, 0, Qt.AlignHCenter)
         return box
 
@@ -1025,6 +1025,16 @@ class CollectionsDialog(QDialog):
         self.accept()
 
 
+def _as_shown(item) -> tuple:
+    """What the details page is drawn from, to tell a changed item from one only read again (each
+    sync makes new Items). Not an attachment's download address: Bitwarden's server signs a new one
+    each time, and the page doesn't show it."""
+    raw = item.raw
+    if raw.get('attachments'):
+        raw = dict(raw, attachments=[{k: v for k, v in a.items() if k != 'url'} for a in item.attachments])
+    return raw, item.partial
+
+
 # --------------------------------------------------------------------------- the window
 
 class VaultWindow(QWidget):
@@ -1032,7 +1042,7 @@ class VaultWindow(QWidget):
         super().__init__()
         self.controller = controller
         self._want = ''               # an item to choose once it is listed (one just made, say)
-        self._shown = None            # (item, folder, owner) on the right
+        self._shown = None            # (item, folder, owner, any organizations) on the right
         self.setWindowTitle('Keytap')
         self.setWindowIcon(icons.app_icon())
         self.setObjectName('vault')
@@ -1385,10 +1395,12 @@ class VaultWindow(QWidget):
         c = self.controller
         folder = (c.folders or {}).get(item.folder_id, '') if item else ''
         owner = (c.organizations or {}).get(item.organization_id, '') if item and item.organization_id else ''
-        shown = (item, folder, owner)
-        if not again and item is not None and self._shown == shown:
+        shown = (item, folder, owner, bool(c.organizations))     # its menu offers a move to one
+        before, self._shown = self._shown, shown
+        if (not again and item is not None and before is not None and before[0] is not None
+                and before[1:] == shown[1:] and _as_shown(before[0]) == _as_shown(item)):
+            self.details.item = item      # what its buttons act on: the item as bw last gave it
             return
-        self._shown = shown
         self.details.show_item(item, folder, owner)
 
     def show_item(self, item_id: str) -> None:

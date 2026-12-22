@@ -591,6 +591,8 @@ class ItemEditor(QDialog):
             self.save_button.setEnabled(True)
             self.save_button.setText('Save')
         except RuntimeError:            # closed meanwhile (Keytap locked, say)
+            if error is not None and getattr(self.controller, '_quitting', False):
+                self.controller.toasts.show('Could not save', f'Bitwarden did not save it: {error}', error=True)
             return
         if error is not None:
             self.message.setText(f'Bitwarden did not save it: {error}')

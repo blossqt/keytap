@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -192,6 +193,17 @@ def _encoded(value) -> str:
     return base64.b64encode(json.dumps(value).encode('utf-8')).decode('ascii')
 
 
+def _changes(args: tuple) -> bool:
+    """Whether this bw command changes something - the vault, the account, a file it writes - and
+    so must not be cut off or dropped."""
+    if args[0] == 'send':
+        return args[1] != 'list'
+    if args[:2] == ('import', '--formats'):
+        return False
+    return args[0] in ('create', 'edit', 'delete', 'restore', 'archive', 'move', 'import', 'export', 'logout') \
+        or args[:2] == ('get', 'attachment')
+
+
 class Bitwarden:
     def __init__(self, command: list[str] | None = None, data: Path | None = None):
         self.command = command if command is not None else find_cli()
@@ -200,6 +212,20 @@ class Bitwarden:
         # One bw at a time: each writes its data file as it goes, and two at once could leave it
         # half one's and half the other's.
         self._one_at_a_time = threading.Lock()
+        # How many changes (and locks) are running or waiting their turn: quitting lets them finish.
+        self.writing = 0
+        self.locking = 0
+        self._counting = threading.Lock()
+
+    @contextmanager
+    def _counted(self, name: str):
+        with self._counting:
+            setattr(self, name, getattr(self, name) + 1)
+        try:
+            yield
+        finally:
+            with self._counting:
+                setattr(self, name, getattr(self, name) - 1)
 
     @property
     def available(self) -> bool:
@@ -226,12 +252,14 @@ class Bitwarden:
         or a key of its own. `given` goes to bw on its standard input."""
         if not self.command:
             raise VaultError("Bitwarden's command-line tool is missing")
+        counted = (self._counted('writing') if _changes(args) else
+                   self._counted('locking') if args[0] == 'lock' else nullcontext())
         self.data.mkdir(parents=True, exist_ok=True)
         env = self._env(self._session if session is True else (session or ''))
         if password is not None:
             env[_PASSWORD_ENV] = password
         try:
-            with self._one_at_a_time:
+            with counted, self._one_at_a_time:
                 result = win32.run_hidden([*self.command, *args, '--nointeraction'], env=env,
                                           capture_output=True, text=True, encoding='utf-8', errors='replace',
                                           timeout=timeout, **({'input': given} if given is not None
@@ -354,17 +382,17 @@ class Bitwarden:
     def sync(self) -> None:
         self._run('sync')
 
-    def item(self, item_id: str) -> dict:
+    def item(self, item_id: str, session: str = '') -> dict:
         """One item, as `bw get item` gives it."""
-        self._unlocked()
-        return _json_from(self._run('get', 'item', item_id), '{')
+        self._unlocked(session)
+        return _json_from(self._run('get', 'item', item_id, session=session or True), '{')
 
-    def _save(self, item: dict, item_id: str = '') -> dict:
+    def _save(self, item: dict, item_id: str = '', session: str = '') -> dict:
         """Make an item - or, with item_id, change that one - giving bw the item on its standard
         input, encoded as it takes it: never on its command line, where other programs could read
         what is in it."""
         args = ('edit', 'item', item_id) if item_id else ('create', 'item')
-        return _json_from(self._run(*args, given=_encoded(item)), '{')
+        return _json_from(self._run(*args, given=_encoded(item), session=session or True), '{')
 
     def save_item(self, item: dict, item_id: str = '') -> dict:
         """A new item, or (with item_id) that one changed: the item as bw saved it."""
@@ -477,19 +505,22 @@ class Bitwarden:
         """Save a new passkey (passkeys.record) to the login with login_id - which then has it in
         place of any it had - or, without one, as a new login named name, for https://site.
         The login's id."""
-        if not self._session:
+        session = self._session           # held for both calls: quitting takes it from between them
+        if not session:
             raise VaultError('The vault is locked')
-        if login_id:
-            item = self.item(login_id)
-            login = item.get('login')
-            if not isinstance(login, dict):
-                raise VaultError('That item is not a login')
-            login['fido2Credentials'] = [record]
-            saved = self._save(item, login_id)
-        else:
-            uri = [{'match': None, 'uri': f'https://{site}'}] if site else []
-            saved = self._save({'type': 1, 'name': name or site, 'notes': None, 'favorite': False, 'fields': [],
-                                'reprompt': 0, 'folderId': None, 'organizationId': None, 'collectionIds': [],
-                                'login': {'username': record.get('userName') or None, 'password': None,
-                                          'totp': None, 'uris': uri, 'fido2Credentials': [record]}})
+        with self._counted('writing'):     # reading the login is part of saving to it
+            if login_id:
+                item = self.item(login_id, session)
+                login = item.get('login')
+                if not isinstance(login, dict):
+                    raise VaultError('That item is not a login')
+                login['fido2Credentials'] = [record]
+                saved = self._save(item, login_id, session)
+            else:
+                uri = [{'match': None, 'uri': f'https://{site}'}] if site else []
+                saved = self._save({'type': 1, 'name': name or site, 'notes': None, 'favorite': False, 'fields': [],
+                                    'reprompt': 0, 'folderId': None, 'organizationId': None, 'collectionIds': [],
+                                    'login': {'username': record.get('userName') or None, 'password': None,
+                                              'totp': None, 'uris': uri, 'fido2Credentials': [record]}},
+                                   session=session)
         return str(saved.get('id') or login_id)

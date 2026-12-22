@@ -11,11 +11,14 @@ the vault goes (its methods, borrowed), without hotkeys, the tray or Windows Hel
 import json
 import os
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import shiboken6
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('QT_QPA_FONTDIR', str(Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'))
@@ -23,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'app'))
 sys.path.insert(0, str(HERE))
 
+from PySide6.QtCore import QObject  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLabel, QTextEdit  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -34,14 +38,14 @@ from keytap.ui import tools  # noqa: E402
 from keytap.ui import vault_window as vw  # noqa: E402
 from keytap.ui.editor import ItemEditor  # noqa: E402
 from keytap.ui.vault_window import DOTS, VaultWindow  # noqa: E402
-from keytap.vault import Status  # noqa: E402
+from keytap.vault import Status, VaultError  # noqa: E402
 from test_items import FakeVault  # noqa: E402
 
 BORROWED = ('unlocked', '_load_extras', '_take_items', '_changed', '_replace', '_vault_job', 'save_item',
             'delete_item', 'restore_item', 'archive_item', '_then_reread', 'move_item', 'set_collections',
             'add_attachment', 'save_attachment', 'delete_attachment', 'save_folder', 'delete_folder',
             'remember_generated', 'run_vault', 'reload', '_refresh_vault', '_sync_passkeys', '_keep_logins',
-            'new_login_for')
+            'new_login_for', '_quitting')
 
 
 class Toasts:
@@ -68,7 +72,6 @@ def spin(until, seconds: float = 30) -> None:
 
 def open_(widget) -> bool:
     """Still on screen - a closed editor is deleted."""
-    import shiboken6
     return shiboken6.isValid(widget) and widget.isVisible()
 
 
@@ -119,6 +122,63 @@ class EditingTests(unittest.TestCase):
         self.window.deleteLater()
         app.processEvents()
         self.fake.remove()
+
+    def reread(self) -> None:
+        """As a sync does: the same vault, in new Items."""
+        self.c._take_items(items.of(self.c.vault.items()))
+        self.c._refresh_vault()
+
+    def test_a_sync_leaves_the_shown_item_be_and_acts_on_the_new_one(self):
+        self.filter('All items')
+        acted = []
+        self.window.act = lambda name, item, extra=None: acted.append((name, item))    # as the buttons will find it
+        self.select('Steam')
+        details = self.window.details
+        page = details.widget()
+        secret = next(f for f in page.findChildren(vw._Field) if f._secret)
+        secret.toggle()
+        before = details.item
+        self.reread()
+        self.assertIsNot(details.item, before, 'the page acts on the Item as it is now')
+        self.assertIs(details.item, self.window.list.currentItem().data(0x0100))
+        self.assertIs(details.widget(), page, 'not redrawn')
+        self.assertEqual(secret.value.text(), 'hunter2', 'still shown')
+        for button in page.findChildren(vw.QPushButton):
+            if button.text() in ('Edit', 'Favourite', 'Unfavourite'):
+                button.click()
+        self.assertEqual(len(acted), 2)
+        for _, item in acted:
+            self.assertIs(item, details.item)
+        # A real change is drawn, its secrets hidden again.
+        state = self.fake.state
+        next(i for i in state['items'] if i['id'] == 'l1')['login']['password'] = 'changed'
+        self.fake.state_file.write_text(json.dumps(state), encoding='utf-8')
+        self.reread()
+        self.assertIsNot(details.widget(), page)
+        self.assertNotIn('changed', texts(details))
+
+    def test_quitting_between_a_move_and_its_reread(self):
+        said = []
+        item = self.c.items[0]
+
+        def moved():
+            self.c._quitting = True
+            self.c.vault.take_session()
+
+        def refused():
+            raise VaultError('no')
+        self.c._then_reread(item, moved, lambda _, error: said.append(error))
+        self.c._then_reread(item, refused, lambda _, error: said.append(error))
+        spin(lambda: said)
+        time.sleep(0.3)
+        app.processEvents()
+        self.assertEqual([str(error) for error in said], ['no'], 'only the real failure is told')
+
+    def test_only_an_attachments_new_address_is_not_a_change(self):
+        def item(url, name='a.txt'):
+            return items.Item({'id': 'x', 'type': 2, 'attachments': [{'id': '1', 'fileName': name, 'url': url}]})
+        self.assertEqual(vw._as_shown(item('https://a/?t=1')), vw._as_shown(item('https://a/?t=2')))
+        self.assertNotEqual(vw._as_shown(item('u')), vw._as_shown(item('u', 'b.txt')))
 
     # ------------------------------------------------------------------ helpers
 
@@ -410,6 +470,126 @@ class EditingTests(unittest.TestCase):
         self.assertEqual(len(self.c.items), before * 2)
         export.close()
         importing.close()
+
+
+class QuitTests(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeVault()
+        borrowed = ('quit', '_quitting', '_restarting', '_hide_inline', '_clear_clipboard', '_forget_vault',
+                    '_drop_pending', 'copy', '_show_card', 'unlocked')
+        c = self.c = type('Quitting', (QObject,), {name: vars(Controller)[name] for name in borrowed})()
+        c.vault, c.logins, c._copied = self.fake.vault, [], ''
+        c.items, c.trash, c.archive, c.collections, c.generated = [1], [2], [3], [4], [('made', 0)]
+        c.folders, c.organizations, c._check, c._logins_key = {'f': 'F'}, {'o': 'O'}, (b's', b'h'), b'key'
+        c.card, c._pending, c._generation = None, None, 0
+        self.forgotten = []
+        c._windows = {'vault': SimpleNamespace(_forget=lambda: self.forgotten.append(True))}
+        nothing = SimpleNamespace(take_escape=lambda on: None, clear=lambda: None, stop=lambda: None,
+                                  isVisible=lambda: False)
+        c.hotkeys = c.fields = c._syncer = c._inline_watch = c.inline = c.tray = nothing
+        self.closed = []
+        c._server = SimpleNamespace(close=lambda: self.closed.append(True))
+        self.exits = []
+        patch = mock.patch.object(QApplication, 'exit', lambda *a: self.exits.append(self.fake.log()))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(self.fake.remove)
+        self.threads = threading.active_count()
+        self.addCleanup(self.settle)         # run first: before the patch and the folder go
+        os.environ['KEYTAP_FAKE_DELAY'] = '0.6'
+        self.addCleanup(os.environ.__setitem__, 'KEYTAP_FAKE_DELAY', '0')
+
+    def settle(self):
+        """bw's threads ended and their answers delivered, and this quit's timer gone: none reaches the next test."""
+        spin(lambda: threading.active_count() <= self.threads)
+        shiboken6.delete(self.c)
+
+    def test_hides_at_once_and_goes_after_the_lock_only_once(self):
+        window = QLabel('open')
+        window.show()
+        started = time.monotonic()
+        self.c.quit()
+        self.c.quit()
+        self.assertLess(time.monotonic() - started, 0.4, 'the UI thread did not wait for bw')
+        self.assertFalse(window.isVisible())
+        self.assertFalse(self.c.vault.unlocked)
+        self.assertEqual(self.closed, [True])
+        spin(lambda: self.exits)
+        self.assertEqual(len(self.exits), 1)
+        self.assertEqual(self.exits[0].splitlines().count('lock'), 1, 'locked before going')
+
+    def test_quitting_forgets_the_vault_and_takes_no_more(self):
+        c = self.c
+        c.quit()
+        self.assertEqual([c.logins, c.items, c._check, c._logins_key], [None] * 4)
+        self.assertFalse(c.trash or c.archive or c.collections or c.generated or c.folders or c.organizations)
+        self.assertEqual(self.forgotten, [True])
+        before = QApplication.clipboard().text()
+        c.copy('secret', 'password')
+        self.assertEqual(QApplication.clipboard().text(), before)
+        closed = []
+        c._show_card(SimpleNamespace(close=lambda: closed.append(True)), None)
+        self.assertEqual((c.card, closed), (None, [True]))
+        spin(lambda: self.exits)
+
+    def test_a_passkey_half_saved_when_quitting_is_saved(self):
+        vault = self.c.vault
+        saving = threading.Thread(target=lambda: vault.add_passkey({'credentialId': 'new'}, 'l1'))
+        saving.start()
+        spin(lambda: 'get item' in self.fake.log())
+        self.c.quit()
+        saving.join()
+        spin(lambda: self.exits)
+        self.assertEqual(self.fake.stored('l1')['login']['fido2Credentials'], [{'credentialId': 'new'}])
+
+    def test_a_new_start_never_runs_beside_one_still_there(self):
+        import keytap.app as keytap_app
+        with mock.patch.object(keytap_app, 'become_the_keytap', lambda: False), \
+                mock.patch.object(keytap_app, 'send', lambda message: None), \
+                mock.patch.object(keytap_app, 'TAKEOVER_SECONDS', 0.3), \
+                mock.patch.object(keytap_app.QMessageBox, 'information') as told:
+            self.assertEqual(keytap_app.wait_to_be_keytap(app, [], 'show'), 1)
+            self.assertIn('still saving', told.call_args.args[2])
+            self.assertEqual(keytap_app.wait_to_be_keytap(app, ['-Embedding'], 'startup'), 1)
+            self.assertEqual(told.call_count, 1)
+        with mock.patch.object(keytap_app, 'become_the_keytap', lambda: True):
+            self.assertIsNone(keytap_app.wait_to_be_keytap(app, [], 'show'))
+
+    def test_a_save_outlasts_the_cap_and_is_done_before_the_lock(self):
+        vault = self.c.vault
+        saving = threading.Thread(target=lambda: vault.save_item(items.blank(items.LOGIN, 'New')))
+        saving.start()
+        spin(lambda: vault.writing)
+        with mock.patch('keytap.app.QUIT_SECONDS', 0.3):      # less than the save takes
+            self.c.quit()
+            spin(lambda: self.exits)
+        saving.join()
+        log = self.exits[0]
+        lines = log.splitlines()
+        self.assertLess(lines.index('create item'), lines.index('lock'), 'saved before the lock')
+        self.assertIn('New', [i['name'] for i in self.fake.state['items']])
+
+    def test_a_read_that_hangs_is_given_up_on(self):
+        os.environ['KEYTAP_FAKE_DELAY'] = '5'
+        reading = threading.Thread(target=self.c.vault.items, daemon=True)
+        reading.start()
+        time.sleep(0.2)
+        started = time.monotonic()
+        with mock.patch('keytap.app.QUIT_SECONDS', 0.5):
+            self.c.quit()
+            spin(lambda: self.exits)
+        self.assertLess(time.monotonic() - started, 3)
+        os.environ['KEYTAP_FAKE_DELAY'] = '0'
+        reading.join()
+
+    def test_which_commands_are_changes(self):
+        from keytap.vault import _changes
+        for args in (('create', 'item'), ('export', '--format', 'csv'), ('send', 'create'), ('logout',),
+                     ('import', 'chromecsv', 'x'), ('get', 'attachment', '1')):
+            self.assertTrue(_changes(args), args)
+        for args in (('sync',), ('status',), ('list', 'items'), ('send', 'list'), ('import', '--formats'),
+                     ('get', 'item', '1'), ('lock',)):
+            self.assertFalse(_changes(args), args)
 
 
 if __name__ == '__main__':

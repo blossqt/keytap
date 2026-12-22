@@ -406,13 +406,26 @@ class SettingsDialog(QDialog):
         buttons.button(QDialogButtonBox.Ok).setProperty('role', 'primary')
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
-        cli = controller.cli_version
         bottom = QHBoxLayout()
-        bottom.addWidget(label(f'Keytap {__version__}' + (f'  ·  Bitwarden CLI {cli}' if cli else ''), 9,
-                               role='dim'))
+        self._versions = label('', 9, role='dim')
+        self._show_version(controller.cli_version)
+        bottom.addWidget(self._versions)
+        if not controller.cli_version and controller.vault.available:
+            # Asked here, not at start-up: a bw launch, which Keytap's "Starting..." waited behind.
+            background.run(controller.vault.version, self._version_known)
         bottom.addStretch(1)
         bottom.addWidget(buttons)
         frame.footer(bottom)
+
+    def _show_version(self, cli: str) -> None:
+        self._versions.setText(f'Keytap {__version__}' + (f'  ·  Bitwarden CLI {cli}' if cli else ''))
+
+    def _version_known(self, cli, _error) -> None:
+        self.controller.cli_version = cli or ''
+        try:
+            self._show_version(self.controller.cli_version)
+        except RuntimeError:            # Settings closed meanwhile
+            pass
 
     def _show_passkeys(self, status, error) -> None:
         try:

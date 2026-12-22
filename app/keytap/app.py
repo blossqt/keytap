@@ -23,7 +23,7 @@ from types import SimpleNamespace
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import (APP_NAME, __version__, background, focus, hello, items, matching, package, passkeys, provider,
                sequence, suitelog, totp, typer, win32)
@@ -54,6 +54,8 @@ JUST_TYPED_SECONDS = 300           # a username-first sign-in's password page of
 # A page address that says it is a sign-in: accounts.google.com/v3/signin/identifier, login.live.com
 _SIGN_IN_WORDS = ('signin', 'sign-in', 'sign_in', 'login', 'log-in', 'logon', 'auth', 'identifier', 'account')
 SYNC_MINUTES = 30
+QUIT_SECONDS = 10                  # quitting waits this long for bw, unless it is saving
+TAKEOVER_SECONDS = 30              # a new Keytap waits this long for the one before it to go
 
 # Typed for each picker action ('all' uses the login's own sequence).
 _ACTION_SEQUENCES = {'username': '{USERNAME}', 'password': '{PASSWORD}', 'totp': '{TOTP}'}
@@ -73,6 +75,9 @@ def _verifier(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
 
 
 class Controller(QObject):
+    _quitting = False              # quit() has begun
+    _restarting = False            # ...for a new copy, which waits at the socket for this one to go
+
     def __init__(self, startup: bool = False, serve_passkeys: bool = False):
         super().__init__()
         self.settings = Settings()
@@ -148,7 +153,6 @@ class Controller(QObject):
         self.apply_inline()
         background.run(hello.supported, lambda ok, e: setattr(self, 'hello_supported', bool(ok)))
         if self.vault.available:
-            background.run(self.vault.version, lambda v, e: setattr(self, 'cli_version', v or ''))
             self.refresh_status(first=True)
         else:
             self._update_tray()
@@ -431,6 +435,9 @@ class Controller(QObject):
 
     def unlock_for(self, detail: str, near_hwnd: int, then, cancelled):
         """Unlock, then call then() - or cancelled() if the card is closed first. The card."""
+        if self._quitting:
+            cancelled()
+            return None
         self._drop_pending()
         self._pending = ('call', then, cancelled)
         return self.show_unlock(SimpleNamespace(hwnd=near_hwnd) if near_hwnd else None, detail)
@@ -464,6 +471,8 @@ class Controller(QObject):
             return items.of(self.vault.items()), _verifier(opened.password), opened, True
 
         def done(result, error):
+            if self._quitting:
+                return
             if error is not None:
                 if isinstance(error, NotSignedIn):
                     card.close()
@@ -688,6 +697,7 @@ class Controller(QObject):
             QProcess.startDetached(sys.executable, ['--restart'])
         else:
             QProcess.startDetached(sys.executable, [sys.argv[0], '--restart'])
+        self._restarting = True
         self.quit()
 
     @staticmethod
@@ -771,6 +781,8 @@ class Controller(QObject):
         generation = self._generation
 
         def finished(result, error):
+            if error is None and self._quitting:
+                return                     # saved; no windows left to show it in
             if error is None and generation == self._generation and self.unlocked:
                 result = then(result) if then is not None else result
             elif error is None:
@@ -816,7 +828,12 @@ class Controller(QObject):
         """work(), which bw answers without the item, then the item as it is now."""
         def both():
             work()
-            return self.vault.item(item.id)
+            try:
+                return self.vault.item(item.id)
+            except VaultError:
+                if self._quitting:
+                    return None         # done, and quit() has taken the session to read it with
+                raise
         self._vault_job(both, self._replace, done)
 
     def move_item(self, item: Item, organization_id: str, collection_ids: list[str], done=None) -> None:
@@ -943,10 +960,8 @@ class Controller(QObject):
         self._show_card(card, window.hwnd if window else None)
         return card
 
-    def lock(self) -> None:
-        if not self.unlocked and not self.vault.unlocked:
-            return
-        session = self.vault.take_session()
+    def _forget_vault(self) -> None:
+        """All that came of the vault, out of memory and away: locking, and quitting."""
         self.logins = None
         self.items = None
         self.trash, self.archive, self.collections, self.generated = [], [], [], []
@@ -967,6 +982,12 @@ class Controller(QObject):
         if self.card is not None:
             self.card.close()
         self._clear_clipboard()
+
+    def lock(self) -> None:
+        if not self.unlocked and not self.vault.unlocked:
+            return
+        session = self.vault.take_session()
+        self._forget_vault()
         if self.status.state == 'unlocked':
             self._set_state('locked')
         background.run(lambda: self.vault.lock(session))
@@ -1161,6 +1182,8 @@ class Controller(QObject):
     # ------------------------------------------------------------------ clipboard
 
     def copy(self, text: str, label: str, quiet: bool = False) -> None:
+        if self._quitting:
+            return                  # nothing would be left to clear it from the clipboard
         QGuiApplication.clipboard().setMimeData(private_mime(text))
         self._copied = text
         self._clipboard.start()
@@ -1178,6 +1201,9 @@ class Controller(QObject):
         self._show_card(card, near_hwnd)
 
     def _show_card(self, card, near_hwnd) -> None:
+        if self._quitting:
+            card.close()            # not shown; whoever waits for it is told it was closed
+            return
         self._hide_inline()
         self.card = card
         card.closed.connect(lambda c=card: self._card_closed(c))
@@ -1297,16 +1323,50 @@ class Controller(QObject):
         self.tray.set_shown(shown)
 
     def quit(self) -> None:
-        self.hotkeys.take_escape(False)
+        """Off the screen at once; the process goes once bw has forgotten the key - asked off the
+        UI thread, as it waits its turn behind any bw call in progress. A save, export or import
+        still going is finished first, however long: cut off, a change still waiting its turn
+        would be lost unsaid. Anything else gets QUIT_SECONDS."""
+        if self._quitting:
+            return
+        self._quitting = True
         self.hotkeys.clear()
         self.fields.stop()
         session = self.vault.take_session()
-        self.logins = None
-        self._clear_clipboard()
+        self._forget_vault()
+        window = self._windows.get('vault')
+        if window is not None:
+            try:
+                window._forget()
+            except RuntimeError:        # closed and deleted a moment ago
+                pass
         self.tray.stop()
-        if session:
-            self.vault.lock(session)     # bw forgets the key before Keytap goes
-        QApplication.quit()
+        for window in QApplication.topLevelWidgets():
+            window.hide()
+        if not self._restarting:
+            self._server.close()        # opened again from now, Keytap waits for this one to go
+
+        def work():
+            while self.vault.writing:       # before the lock: bw would refuse a save after it
+                time.sleep(0.05)
+            self.vault.lock(session)        # bw forgets the key before Keytap goes
+            while self.vault.locking:       # one asked for just before quitting
+                time.sleep(0.05)
+        background.run(work, lambda *_: QApplication.exit())
+        waited = unsaved = 0.0          # in all, and since nothing was being saved
+        timer = QTimer(self, interval=100)
+
+        def tick():
+            nonlocal waited, unsaved
+            step = timer.interval() / 1000
+            waited += step
+            unsaved = 0.0 if self.vault.writing else unsaved + step     # once saved, the lock has its time
+            if waited >= QUIT_SECONDS:
+                self._server.close()        # a restart has waited long enough to stop asking
+            if unsaved >= QUIT_SECONDS:
+                QApplication.exit()
+        timer.timeout.connect(tick)
+        timer.start()
 
     # ------------------------------------------------------------------ one copy at a time
 
@@ -1346,6 +1406,8 @@ class Controller(QObject):
 
     def command(self, message: str) -> str:
         words = message.split()
+        if self._quitting:
+            return ''
         if not words or words[0] == 'show':
             # Opening Keytap again - from Start, Hanami, or its exe.
             self.show_vault()
@@ -1455,9 +1517,34 @@ def hand_over(message: str) -> bool:
     if not provider.start_server():
         return False
     deadline = time.monotonic() + 20       # it serves COM a moment before its local socket listens
-    while send(message) is None and time.monotonic() < deadline:
+    while send(message) is None:
+        if time.monotonic() > deadline:
+            return False        # nothing answered (one still saving, say): main() waits, and says so
         time.sleep(0.2)
     return True
+
+
+def wait_to_be_keytap(app, argv: list[str], message: str) -> int | None:
+    """Wait to be the one Keytap: None once this is it, else the code this start ends with. Never
+    beside a live one that holds the mutex: one quitting may still be saving, and two bw at once
+    on one data folder could spoil it. (One that died leaves the mutex to be taken.)"""
+    deadline = time.monotonic() + TAKEOVER_SECONDS
+    while not become_the_keytap():
+        # Another Keytap started in the same moment and is setting up: once it listens, it gets what
+        # this one was started for (a passkey call is relayed to it), and this one leaves.
+        if send('ping') is not None:
+            if '-Embedding' in argv:
+                return run_relay(app)
+            send(message)
+            return 0
+        if time.monotonic() > deadline:
+            print('another Keytap still runs and does not answer', flush=True)
+            if '-Embedding' not in argv:        # Windows' own start, for a passkey: nobody to tell
+                QMessageBox.information(None, APP_NAME, 'Keytap is still saving. Try again in a moment.\n\n'
+                                        'If this keeps happening, end Keytap in Task Manager and open it again.')
+            return 1
+        time.sleep(0.2)
+    return None
 
 
 def run_relay(app) -> int:
@@ -1570,18 +1657,9 @@ def main(argv: list[str] | None = None) -> int:
     if '-Embedding' not in argv and hand_over(message):
         return 0
 
-    deadline = time.monotonic() + 20
-    while not become_the_keytap():
-        # Another Keytap started in the same moment and is setting up: once it listens, it gets what
-        # this one was started for (a passkey call is relayed to it), and this one leaves.
-        if send('ping') is not None:
-            if '-Embedding' in argv:
-                return run_relay(app)
-            send(message)
-            return 0
-        if time.monotonic() > deadline:
-            break               # it never came up: be Keytap rather than none
-        time.sleep(0.2)
+    ended = wait_to_be_keytap(app, argv, message)
+    if ended is not None:
+        return ended
 
     controller = Controller(startup=quiet, serve_passkeys='-Embedding' in argv)  # noqa: F841 - lives on
     app.styleHints().colorSchemeChanged.connect(lambda *_: icons.clear_cache())
