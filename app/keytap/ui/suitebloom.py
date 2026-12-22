@@ -234,7 +234,9 @@ class Blossom(QObject):
             QTimer.singleShot(0, self, self._check)         # once the window is as the event says
             if kind == QEvent.Show:
                 self._settle()
-                if self._bed is not None:       # not one of the parts that rise into place as the window opens
+                if self._bed is not None and not event.spontaneous():
+                    # not one of the parts that rise into place as the window opens (it is only restored
+                    # when Windows says so, and would blink)
                     self._bed.hide()
                     QTimer.singleShot(0, self._bed, self._bed.show)
                 QTimer.singleShot(0, self, self._find_words)
@@ -252,9 +254,9 @@ class Blossom(QObject):
         return False
 
     def _free(self, spot: QPoint) -> bool:
-        """Nothing disabled there: Qt passes a press on a disabled field on to the window."""
+        """Nothing disabled there, nor the margin of a text: Qt passes a press on those on to the window."""
         there = self._window.childAt(spot)
-        return there is None or there.isEnabled()
+        return there is None or (there.isEnabled() and not isinstance(there, (QTextEdit, QPlainTextEdit)))
 
     def petal_at(self, spot: QPoint) -> bool:
         """Whether that spot of the window is on the flower itself, not on the glass beside it."""

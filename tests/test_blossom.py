@@ -138,6 +138,17 @@ class BlossomTest(unittest.TestCase):
         button.setEnabled(False)
         self.assertFalse(self.toggles(spot, button))
 
+    def test_a_press_in_a_texts_margin_does_nothing(self):
+        """Qt passes that on to the window too."""
+        self.motion = False
+        spot = next(s for s, t in self.spots() if self.kind(t) == 'ground')
+        note = QTextEdit(self.window)
+        note.setGeometry(spot.x() - 100, spot.y() - 5, 300, 200)
+        note.setViewportMargins(120, 40, 10, 10)
+        note.show()
+        self.assertIs(self.window.childAt(spot), note)
+        self.assertFalse(self.toggles(spot, note))
+
     def test_a_row_and_the_glass_beside_the_petals_do_nothing(self):
         self.motion = False
         view = self.window.list
