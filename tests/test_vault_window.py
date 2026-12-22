@@ -31,7 +31,7 @@ LOGINS = [
     Login('3', 'GitHub', 'blossqt', 'pw-three', totp=SECRET, folder_id='w', fields=(('PIN', '2468'),),
           hidden=frozenset({'PIN'}), notes='Work account.'),
     Login('4', 'Bank', 'me', 'pw-four', reprompt=True),
-    Login('5', 'android.instagram.com', 'sam_gram_', 'pw-five-' + 'x' * 60, uris=(
+    Login('5', 'android.instagram.com', 'sam_example', 'pw-five-' + 'x' * 60, uris=(
         ANDROID, 'https://www.instagram.com/accounts/login/?next=https%3A%2F%2Fwww.instagram.com%2Fdirect%2F')),
 ]
 

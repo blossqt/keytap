@@ -222,9 +222,9 @@ class MatchingTests(unittest.TestCase):
     def test_web_page_in_a_program(self):
         # Claude's desktop app has a browser of its own, where Bitwarden's extension can't help.
         claude, page = window('claude.exe', 'Claude'), 'https://www.instagram.com/accounts/login/'
-        one = Login('1', 'www.instagram.com', 'sam_gram_', 'a', uris=('https://www.instagram.com/',))
+        one = Login('1', 'www.instagram.com', 'sam_example', 'a', uris=('https://www.instagram.com/',))
         two = Login('2', 'Instagram', 'blossqt', 'b', uris=('instagram.com',))
-        app = Login('3', 'com.instagram.android', 'sam_gram_', 'c',
+        app = Login('3', 'com.instagram.android', 'sam_example', 'c',
                     uris=('android://hash@com.instagram.android',))
         claude_login = Login('4', 'Claude', 'me', 'd', uris=('https://claude.ai',))
         other = Login('5', 'GitHub', 'blossqt', 'e', uris=('https://github.com',))
