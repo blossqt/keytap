@@ -15,6 +15,7 @@ from .. import __version__, background, hotkeys, matching, sequence, win32
 from ..settings import IDLE_CHOICES
 from ..vault import SERVERS, Bitwarden, Status
 from . import icons, suitesettings, theme
+from .suitebloom import Blossom
 from .suitesettings import SMALL, form, framed, group, label, note, section, switch
 
 
@@ -180,12 +181,14 @@ class SettingsDialog(QDialog):
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
-        theme.frost(self, backdrop=theme.BACKDROP)
+        theme.frost(self)
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(None, 1), strength=(0.95, 0.62))
         self.controller = controller
         self.settings = controller.settings
         self.setWindowTitle('Keytap settings')
         self.setWindowIcon(icons.app_icon())
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
+        frame.pages.currentChanged.connect(self.blossom.turned)
         pages = iter(self.PAGES)
 
         # ---------------------------------------------------------------- general

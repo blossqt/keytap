@@ -10,6 +10,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='1')
 os.environ.setdefault('QT_QPA_FONTDIR', str(Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'))
@@ -23,8 +24,9 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractScrollArea, QApplicatio
 app = QApplication.instance() or QApplication([])
 
 from keytap.ui import suitebloom, suitetheme  # noqa: E402
+from keytap.ui import dialogs, theme  # noqa: E402
 from keytap.ui.vault_window import VaultWindow, sample_controller  # noqa: E402
-from keytap.vault import Login  # noqa: E402
+from keytap.vault import Login, Status  # noqa: E402
 
 LOGINS = [Login('1', 'GitHub', 'sakura', 'pw-one', uris=tuple(f'https://site{n}.example.com' for n in range(8)))]
 
@@ -116,6 +118,35 @@ class BlossomTest(unittest.TestCase):
         self.blossom._check()
         run(100)
         self.assertFalse(self.moved())
+
+
+class SettingsTest(unittest.TestCase):
+    def test_settings_has_the_flower_in_place_of_the_photo(self):
+        controller = mock.MagicMock()
+        controller.status = Status('locked', 'sakura@example.com', '')
+        controller.hotkey_problems, controller.cli_version, controller.hello_supported = {}, '', False
+        controller.hello_on.return_value = False
+        settings = controller.settings
+        settings.hotkeys = {'type': 'Ctrl+Alt+A', 'pick': 'Ctrl+Alt+Shift+A'}
+        settings.links, settings.inline_muted, settings.sequence = {}, [], '{PASSWORD}'
+        settings.key_delay, settings.idle_minutes = 10, 30
+        for flag in ('compat_typing', 'inline', 'lock_with_windows', 'tray_shown'):
+            setattr(settings, flag, False)
+        with mock.patch.object(dialogs.background, 'run'), \
+                mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False):
+            made = dialogs.SettingsDialog(controller)
+        for window in (made,):
+            with self.subTest(type(window).__name__):
+                self.addCleanup(window.deleteLater)
+                self.addCleanup(window.hide)
+                window.show()
+                QApplication.processEvents()
+                bed = window.blossom._bed
+                self.assertIs([w for w in window.children() if isinstance(w, QWidget)][0], bed)
+                self.assertEqual(bed.geometry(), window.blossom.rect())
+                window.blossom._find_words()
+                self.assertTrue(window.blossom._words, 'dimmed under its words')
+        self.assertEqual(list(Path(theme.__file__).parent.glob('*.jpg')), [])
 
 
 if __name__ == '__main__':
