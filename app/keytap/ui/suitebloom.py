@@ -158,6 +158,8 @@ class Blossom(QObject):
         self._mask: QImage | None = None
         self._mask_key = None
         self._coverage_key = None
+        self._regions: dict[int, QRegion] = {}
+        self.covered = None  # optional callback for opaque overlays, in window coordinates
         self._looked = 0.0
         self._bed = _Bed(self, window) if bed else None
         self._timer = QTimer(self)
@@ -233,6 +235,7 @@ class Blossom(QObject):
         return round(self.drawings.width * cell), round(self.drawings.height * cell)
 
     def _settle(self) -> None:
+        self._regions.clear()
         if self._bed is not None:
             self._bed.setGeometry(self.rect())
         self._looked = 0.0
@@ -246,12 +249,19 @@ class Blossom(QObject):
             shown.update(QRect(corner, place.size()))
             return
         n = self.drawings.clips[self.clip][0] + self.at
-        across, down = place.width() / self.drawings.width, place.height() / self.drawings.height
-        region = QRegion()
-        for box in self._squares() or [self.drawings.moves[n]]:
-            box = QRectF(box.x() * across, box.y() * down, box.width() * across, box.height() * down)
-            region += box.toAlignedRect().adjusted(-1, -1, 1, 1)
-        shown.update(region.translated(corner))
+        # The loop repeats the same damage. Cache geometry, never a window snapshot.
+        if n not in self._regions:
+            across, down = place.width() / self.drawings.width, place.height() / self.drawings.height
+            region = QRegion()
+            for box in self._squares() or [self.drawings.moves[n]]:
+                box = QRectF(box.x() * across, box.y() * down, box.width() * across, box.height() * down)
+                region += box.toAlignedRect().adjusted(-1, -1, 1, 1)
+            self._regions[n] = region
+        region = self._regions[n].translated(corner)
+        if self.covered is not None and self._bed is None:
+            for rect in self.covered():
+                region -= QRegion(rect)
+        shown.update(region)
 
     def _squares(self) -> list[QRect]:
         """What this frame changes, in squares, where drawing them one by one is cheaper than the box round
@@ -373,16 +383,16 @@ class Blossom(QObject):
         self._picture.setDevicePixelRatio(1)
         painter = QPainter(self._picture)
         painter.setCompositionMode(QPainter.CompositionMode_Source)
-        drawn = QRegion()
-        for box in self._squares() or [around]:
-            box &= around
-            part = image if box == around else image.copy(box.translated(-around.topLeft()))
-            part = self._sized(part, cell, cell)
-            at = QPoint(round(box.x() * cell), round(box.y() * cell))
-            painter.drawImage(at, part)
-            drawn += QRect(at, part.size())
+        # Keep the small screen updates, but let Qt scale the source in a single
+        # raster pass. Splitting it into tiles copied and scaled dozens of images.
+        target = QRect(round(around.x() * cell), round(around.y() * cell),
+                       round(around.width() * cell), round(around.height() * cell))
+        if cell.is_integer():
+            painter.drawImage(target, image)
+        else:
+            painter.drawImage(target.topLeft(), self._sized(image, cell, cell))
         if self._words:
-            painter.setClipRegion(drawn)
+            painter.setClipRect(target)
             self._dim(painter, place, ratio)
         painter.end()
         self._picture.setDevicePixelRatio(ratio)
