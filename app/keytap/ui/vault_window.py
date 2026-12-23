@@ -135,6 +135,21 @@ class _Text(QTextEdit):
     def text(self) -> str:
         return self.toPlainText().replace(_BREAK, '')
 
+    def _clear(self) -> None:
+        """Nothing painted behind the text. Its style says transparent, yet inside a card Qt still
+        filled it: a solid strip across the flower."""
+        if self.viewport().autoFillBackground():
+            self.viewport().setAutoFillBackground(False)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._clear()
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.StyleChange:      # light or dark changed: styled anew
+            self._clear()
+
     def createMimeDataFromSelection(self) -> QMimeData:
         selected = self.textCursor().selectedText().replace('\u2029', '\n').replace(_BREAK, '')
         return private_mime(selected)
