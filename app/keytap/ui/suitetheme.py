@@ -1157,6 +1157,17 @@ class Label(QLabel):
             return min(max(0, math.floor(room.height() - ink_h)), max(0, round(base - metrics.ascent()) + top - room.top()))
         return spare // 2 if self.alignment() & Qt.AlignVCenter else spare if self.alignment() & Qt.AlignBottom else 0
 
+    def _down_kept(self) -> int:
+        """_down for painting, measured once for each text, font and size. Measuring a label whose
+        text can be selected makes Qt ask for another paint, so measuring in every paint repainted
+        it without end, at most of a processor core (Grabbit's settings, 2026-12-23)."""
+        room = self.contentsRect()
+        key = (self.text(), self.font().key(), self.devicePixelRatioF(), room.getRect(), self.width(),
+               int(self.alignment()), self.wordWrap())
+        if self.__dict__.get('_down_key') != key:
+            self._down_at, self._down_key = self._down(), key
+        return self._down_at
+
     def centring_height(self) -> int:
         """The least height in which a one-line label's letters can be centred (baseline()) with
         its descenders still inside: as far below the letters as they hang under the baseline."""
@@ -1184,7 +1195,7 @@ class Label(QLabel):
         if not (top or bottom):
             return super().paintEvent(event)
         painter = QPainter(self)
-        room = self.contentsRect().adjusted(0, self._down() - top, 0, bottom)
+        room = self.contentsRect().adjusted(0, self._down_kept() - top, 0, bottom)
         flags = int(self.alignment() & ~Qt.AlignVertical_Mask) | int(Qt.AlignTop)
         if self.wordWrap():
             flags |= int(Qt.TextWordWrap)
