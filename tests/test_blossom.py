@@ -54,6 +54,15 @@ class BlossomTest(unittest.TestCase):
         self.window.show()
         run(150)
 
+    def test_nothing_is_painted_between_the_flower_and_a_value(self):
+        from keytap.ui.vault_window import _Text
+        texts = [t for t in self.window.findChildren(_Text) if t.isVisible()]
+        self.assertGreater(len(texts), 2)
+        self.assertFalse([t.text() for t in texts if t.viewport().autoFillBackground()])
+        suitetheme._suite_changed()                 # as when light or dark changes
+        run(50)
+        self.assertFalse([t.text() for t in texts if t.viewport().autoFillBackground()])
+
     def test_it_is_under_everything_and_takes_no_mouse(self):
         bed = self.blossom._bed
         self.assertIs([w for w in self.window.children() if isinstance(w, QWidget)][0], bed)
