@@ -19,6 +19,7 @@ import traceback
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlparse
 
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
@@ -274,19 +275,19 @@ class Controller(QObject):
     def _choose(self, action: str, window) -> None:
         # On a web page (a browser's, or an app's built-in one), the page's website decides.
         page = self.fields.page(window)
-        page = page if matching.page_site(page) else ''
         matches = matching.find(window, self.logins, self.settings.links, page, self._just(window, page))
         if action == 'type':
             login = matching.sure_choice(matches)
             if login is not None:
-                self.use(login, 'all', window)
+                self.use(login, 'all', window, page)
                 return
+        site = matching.page_site(page)
         where = matching.describe(window, page)
-        shared = window.exe in matching.SHARED_PROGRAMS and not page
-        remember = (f'Always use this login {"on" if page else "in"} {where}' if not shared or window.title.strip()
-                    else '')
+        shared = window.exe in matching.SHARED_PROGRAMS and not site
+        offered = not matching.unsure_place(window, page) and (not shared or window.title.strip())
+        remember = f'Always use this login {"on" if site else "in"} {where}' if offered else ''
         # In a program (not on a web page, which is a website already): its website's logins, all of them.
-        picker = Picker(self.logins, matches, where, remember, site_choice=not page)
+        picker = Picker(self.logins, matches, where, remember, site_choice=not site)
         picker.chosen.connect(lambda login, what, keep: self._picked(window, login, what, keep, page))
         picker.new_login.connect(lambda: self.new_login_for(window, page))
         self._show_card(picker, window.hwnd)
@@ -294,19 +295,21 @@ class Controller(QObject):
     def _picked(self, window, login: Login, what: str, remember: str, page: str = '') -> None:
         """remember: '' (no), 'login' (always this login) or 'site' (any login for its website)."""
         site = matching.main_site(login) if remember == 'site' else ''
-        if remember:
+        if remember and not matching.unsure_place(window, page):
             links = self.settings.links
             links[matching.link_key(window, page)] = matching.SITE_LINK + site if site else login.id
             self.settings.links = links
-        self.use(login, what, window)
+        self.use(login, what, window, page)
 
-    def use(self, login: Login, what: str, window) -> None:
+    def use(self, login: Login, what: str, window, page: str = '') -> None:
+        """page: the web page the login was chosen for, as fields.page said it then. Nothing goes
+        into a box whose page is no longer that."""
         if login.reprompt:
-            self._confirm(login, lambda: self._use(login, what, window), window)
+            self._confirm(login, lambda: self._use(login, what, window, page), window)
         else:
-            self._use(login, what, window)
+            self._use(login, what, window, page)
 
-    def _use(self, login: Login, what: str, window) -> None:
+    def _use(self, login: Login, what: str, window, page: str = '') -> None:
         if what in _COPY_LABELS:
             try:
                 value = {'copy_username': lambda: login.username, 'copy_password': lambda: login.password,
@@ -321,11 +324,15 @@ class Controller(QObject):
                      and 'TOTP' not in text.upper() and 'OTP}' not in text.upper())
         plan = sequence.boxes(text) if what in ('all', 'inline', 'username', 'password') else None
         if plan is not None and (plan[0] and login.username or plan[1] and login.password):
-            self._fill(window, login, what, text, plan, copy_code)
+            self._fill(window, login, what, text, plan, copy_code, page)
         else:
-            self._keys(window, login, what, text, copy_code)
+            self._keys(window, login, what, text, copy_code, page)
 
-    def _fill(self, window, login: Login, what: str, text: str, plan, copy_code: bool) -> None:
+    def _page_changed(self) -> None:
+        self.toasts.show('Nothing typed', f'The page changed. Press {self.settings.hotkeys["type"]} again.',
+                         error=True)
+
+    def _fill(self, window, login: Login, what: str, text: str, plan, copy_code: bool, page: str = '') -> None:
         """Into the form's boxes by what they are, each set directly (filling.py); typed as before
         where the program shows no boxes."""
         if not win32.user32.IsWindow(window.hwnd):
@@ -348,7 +355,9 @@ class Controller(QObject):
                 self.toasts.show('Nothing typed', f'{window.exe or "That program"} took too long to answer.',
                                  error=True, action=('Copy password', lambda: self.copy(login.password, 'password')))
             elif result.outcome == 'nothing':
-                self._keys(window, login, what, text, copy_code)
+                self._keys(window, login, what, text, copy_code, page)
+            elif result.outcome == 'changed':
+                self._page_changed()
             elif result.outcome == 'failed':
                 self.toasts.show('Nothing typed', f'Could not fill the {result.detail or "login"} box. Click '
                                  f'into it and press {self.settings.hotkeys["type"]} again.', error=True,
@@ -362,9 +371,9 @@ class Controller(QObject):
                     self.toasts.show('Filled in', 'Press Enter to sign in.')
                 self._typed(typer.DONE, None, window, login, copy_code)
         self.fields.fill(window, username, password, send, (self.settings.compat_typing, self.settings.key_delay),
-                         filled)
+                         filled, page)
 
-    def _keys(self, window, login: Login, what: str, text: str, copy_code: bool) -> None:
+    def _keys(self, window, login: Login, what: str, text: str, copy_code: bool, page: str = '') -> None:
         """Typed where the keyboard is, key by key, as a sequence says."""
         if what in ('all', 'inline') and self._in_password_box(window):
             text = sequence.from_password_box(text)
@@ -377,9 +386,9 @@ class Controller(QObject):
         except (sequence.SequenceError, totp.TotpError) as error:
             self.toasts.show('Nothing typed', str(error), error=True)
             return
-        self._type(steps, window, login, copy_code=copy_code)
+        self._type(steps, window, login, copy_code=copy_code, page=page)
 
-    def _type(self, steps, window, login: Login, copy_code: bool = False) -> None:
+    def _type(self, steps, window, login: Login, copy_code: bool = False, page: str = '') -> None:
         if not win32.user32.IsWindow(window.hwnd):
             self.toasts.show('Nothing typed', 'That window has closed.')
             return
@@ -392,7 +401,11 @@ class Controller(QObject):
             self.typing = False
             self._typed(outcome, error, window, login, copy_code)
 
-        def given_back(ok: bool):
+        def given_back(ok: bool | None):
+            if ok is None:
+                self.typing = False
+                self._page_changed()
+                return
             if not ok:
                 self.typing = False
                 self.toasts.show('Nothing typed', 'The keyboard focus did not return to that box. Click '
@@ -400,7 +413,7 @@ class Controller(QObject):
                 return
             background.run(lambda: typer.type_steps(steps, window.pid, compat=compat, key_delay_ms=delay), done)
         # Only into the box it came from: a program may put the keyboard somewhere else on coming back.
-        self.fields.give_back(window, given_back)
+        self.fields.give_back(window, given_back, page)
 
     def _typed(self, outcome, error, window, login: Login, copy_code: bool) -> None:
         if error is not None:
@@ -928,6 +941,10 @@ class Controller(QObject):
         site = matching.page_site(page) if page else ''
         if site:
             name, uris = site, (f'https://{site}',)
+        elif window is not None and matching.unsure_place(window, page):
+            # Which program or page this is for isn't known: no address is made up for it.
+            host = urlparse(page).hostname if page.startswith(('http://', 'https://')) else ''
+            name, uris = host or window.title.strip() or Path(window.exe).stem.title(), ()
         elif window is not None and window.exe:
             name = Path(window.exe).stem.replace('_', ' ').replace('-', ' ').strip().title() or window.exe
             uris = (f'app://{window.exe}',)
@@ -1145,11 +1162,12 @@ class Controller(QObject):
     def _just(self, window, page: str) -> str:
         """The login typed into this window's username-first page a moment ago, while its
         password page follows."""
-        if self._just_typed is None or not page:
+        now_on = matching.page_site(page)
+        if self._just_typed is None or not now_on:
             return ''
         hwnd, site, login_id, when = self._just_typed
         fresh = time.monotonic() - when < JUST_TYPED_SECONDS
-        return login_id if fresh and hwnd == window.hwnd and site == matching.page_site(page) else ''
+        return login_id if fresh and hwnd == window.hwnd and site == now_on else ''
 
     def _identifier_wanted(self, field, page: str) -> bool:
         """Whether a username box with no password box beside it is a sign-in's first step: on a
@@ -1178,7 +1196,8 @@ class Controller(QObject):
             return
         if self.unlocked:
             matches = [(m.login, m.strength) for m in matching.find(
-                field.window, self.logins, self.settings.links, page, self._just(field.window, page))]
+                field.window, self.logins, self.settings.links, field.page,
+                self._just(field.window, field.page))]
         program = field.window.exe or 'this program'
         self.inline.present(field, matches, matching.page_site(page) or program, program)
         self._inline_rect = win32.window_rect(field.window.hwnd)
@@ -1212,7 +1231,7 @@ class Controller(QObject):
         field = self.inline.field
         self._hide_inline()
         if field is not None:
-            self.fields.hold(field.window, lambda: self.use(login, 'inline', field.window))
+            self.fields.hold(field.window, lambda: self.use(login, 'inline', field.window, field.page))
 
     def _inline_acted(self, login: Login, what: str) -> None:
         """From a login's right-click menu: fill one part of it, or copy one."""
@@ -1223,7 +1242,7 @@ class Controller(QObject):
         if what in _COPY_LABELS:
             self.use(login, what, field.window)       # the keyboard stays where it is
         else:
-            self.fields.hold(field.window, lambda: self.use(login, what, field.window))
+            self.fields.hold(field.window, lambda: self.use(login, what, field.window, field.page))
 
     def _inline_search(self) -> None:
         field = self.inline.field
@@ -1658,6 +1677,8 @@ def self_test(argv: list[str]) -> int:
         # splitting on Bitwarden's '-' now and then counted one word as two.
         if len(generator.passphrase({'separator': ' '}).split(' ')) != 6 or not sshkey.new_key()['keyFingerprint']:
             raise RuntimeError('the generator is broken')
+        if matching.site_of('https://a.b.github.io') != 'b.github.io':
+            raise RuntimeError('the Public Suffix List did not come along')
         problem = focus.probe()
         if problem:
             raise RuntimeError(f'UI Automation: {problem}')

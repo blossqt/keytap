@@ -164,6 +164,47 @@ class FillTests(unittest.TestCase):
         self.assertEqual(self.set, [])
 
 
+class PageChangedTests(unittest.TestCase):
+    """The page is looked at again as each value goes in (here(element): still the same page)."""
+
+    setUp, form = FillTests.setUp, FillTests.form
+
+    def fill_while(self, here, start=None):
+        with self.form([box(100, words='Email'), box(160, True)], 0, 1):
+            return filling.fill(self.automation, self.window, start, 'me@example.com', 'hunter2', True,
+                                (False, 10), focus.is_login_name, here)
+
+    def test_nothing_goes_into_a_changed_page(self):
+        self.assertEqual(self.fill_while(lambda e: False).outcome, 'changed')
+        self.assertEqual((self.set, self.typed, self.sent), ([], [], []))
+
+    def test_changed_between_username_and_password(self):
+        self.assertEqual(self.fill_while(lambda e: e is self.name_box).outcome, 'changed')
+        self.assertEqual((self.set, self.sent), (['me@example.com'], []))
+
+    def test_changed_before_sending(self):
+        with mock.patch.object(filling, 'submit',
+                               lambda *a, here: filling._check(here, a[-2]) or self.sent.append(1) or 'button'):
+            result = self.fill_while(lambda e: len(self.set) < 2)
+        self.assertEqual((result.outcome, len(self.set), self.sent), ('filled', 2, []))
+
+    def test_no_other_box_for_one_that_is_gone(self):
+        with mock.patch.object(filling, 'within', lambda *a: False):
+            self.assertEqual(self.fill_while(None, start=self.password_box).outcome, 'changed')
+        self.assertEqual(self.set, [])
+
+    def test_boxes_of_another_page_are_left_out(self):
+        elements = [SimpleNamespace(CurrentIsEnabled=True, name=name) for name in ('mine', 'theirs')]
+        with mock.patch.object(filling, '_items', lambda a, scope: [(e, True) for e in elements]), \
+                mock.patch.object(filling, '_box', lambda e: box(100 if e.name == 'mine' else 160,
+                                                                  e.name == 'theirs', 'email')), \
+                mock.patch.object(filling, '_index', lambda a, found, e: found.index(e) if e in found else None), \
+                mock.patch.object(filling, '_scopes', lambda *a: ['form']):
+            found = filling.find_form(None, 'root', elements[0], focus.is_login_name,
+                                      lambda e: e.name == 'mine')
+        self.assertEqual(found[1], [elements[0]])
+
+
 class HoldsTests(unittest.TestCase):
     """Whether a box took what was set or typed into it, as it says."""
 
@@ -244,6 +285,13 @@ class KeyInTests(unittest.TestCase):
         window = WindowInfo(1, 'Ubisoft Connect', 'Chrome_WidgetWin_1', 10, r'C:\x\upc.exe')
         return filling.key_in(automation, window, element, value, (False, 10), password)
 
+    def test_not_typed_into_a_changed_page(self):
+        automation, element, state = self.box()
+        window = WindowInfo(1, 'x', 'Chrome_WidgetWin_1', 10, r'C:\x\upc.exe')
+        with self.assertRaises(filling._PageChanged):
+            filling.key_in(automation, window, element, 'hunter2', (False, 10), True, lambda e: False)
+        self.assertEqual((state.value, state.pressed), ('', []))
+
     def test_typed_where_keys_are_taken(self):
         automation, element, state = self.box()
         self.assertTrue(self.key_in(automation, element))
@@ -288,7 +336,7 @@ class KeyInTests(unittest.TestCase):
         self.assertEqual(state.pressed.count(filling.VK_RETURN), 1, 'Enter once, not again and again')
 
 
-BORROWED = ('_use', '_fill', '_keys', '_typed', '_in_password_box', '_in_identifier_box')
+BORROWED = ('_use', '_fill', '_page_changed', '_keys', '_typed', '_in_password_box', '_in_identifier_box')
 
 
 class Lite(type('LiteBase', (), {name: vars(Controller)[name] for name in BORROWED})):
@@ -304,13 +352,14 @@ class Lite(type('LiteBase', (), {name: vars(Controller)[name] for name in BORROW
         self.field = None
         self.typing = False
         self._just_typed = None
-        self.asked, self.keyed = [], []
+        self.asked, self.keyed, self.pages = [], [], []
 
-    def _filled(self, window, username, password, send, keys, then):
+    def _filled(self, window, username, password, send, keys, then, page=''):
+        self.pages.append(page)
         self.asked.append((username, password, send))
         then(self.outcome)
 
-    def _type(self, steps, window, login, copy_code=False):
+    def _type(self, steps, window, login, copy_code=False, page=''):
         self.keyed.append(steps)
 
     def _hide_inline(self):
@@ -355,6 +404,15 @@ class ControllerTests(unittest.TestCase):
         keytap = Lite(None)
         keytap._use(self.login, 'all', self.window)
         self.assertEqual((keytap.toasts.shown, keytap.typing), (['Nothing typed'], False), 'took too long')
+
+    def test_a_page_that_changed_says_so_and_offers_nothing(self):
+        keytap = Lite(Filled('changed'))
+        said = []
+        keytap.toasts.show = lambda *a, **k: said.append((a, k))
+        keytap._use(self.login, 'all', self.window, 'https://example.org/')
+        self.assertEqual(said, [(('Nothing typed', 'The page changed. Press Ctrl+Alt+A again.'), {'error': True})])
+        self.assertEqual(keytap.pages, ['https://example.org/'], 'the page the choice was made for')
+        self.assertEqual(keytap.keyed, [])
 
     def test_one_box_only_and_own_sequences(self):
         keytap = Lite(Filled('filled', False, True))

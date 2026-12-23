@@ -373,7 +373,7 @@ class _Field(QWidget):
         text.addWidget(name)                        # on the two (suitesettings.misaligned)
         self.value = _Text('', _mono(10.5) if mono else None, trim=True)
         self.value.setObjectName('about')
-        self.value.setToolTip(tip)
+        self.value.setToolTip(theme.plain_tip(tip))
         text.addWidget(self.value)
         row.addLayout(text, 1)
         if secret:
@@ -385,7 +385,7 @@ class _Field(QWidget):
             launch.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(open_url)))
             row.addWidget(launch)
         if copy is not None:
-            button = self._button('copy', f'Copy the {label.lower()}')
+            button = self._button('copy', theme.plain_tip(f'Copy the {label.lower()}'))
             button.clicked.connect(lambda: copy())       # clicked's own argument never reaches copy
             row.addWidget(button)
         self._paint()
@@ -1596,7 +1596,7 @@ class VaultWindow(QWidget):
             self.act(name, found)
 
     def _ask(self, question: str, detail: str, yes: str) -> bool:
-        box = QMessageBox(QMessageBox.Question, 'Keytap', question, QMessageBox.Cancel, self)
+        box = theme.message_box(QMessageBox.Question, question, QMessageBox.Cancel, self)
         box.setInformativeText(detail)
         go = box.addButton(yes, QMessageBox.DestructiveRole)
         box.exec()
