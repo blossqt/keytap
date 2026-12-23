@@ -13,6 +13,7 @@ holds still and costs nothing.
 
 from __future__ import annotations
 
+import base64
 import ctypes
 import json
 import struct
@@ -79,6 +80,29 @@ class _Drawings:
             self._starts.append(self._starts[-1] + packed)
         self.moves = [QRect(*box) for box in head.get('moves', ())]
         self.middle = head.get('middle')
+        self._tile, squares = head.get('changes', (0, ''))
+        self._squares = zlib.decompress(base64.b64decode(squares)) if squares else b''
+        self._changes: dict = {}
+
+    def changes(self, n: int) -> list[QRect]:
+        """The squares of frame n that differ from the frame before it, joined along each row of them: each
+        petal sways a little, so they are far less than the box round them all. None in a file without."""
+        if n not in self._changes and self._squares:
+            tile, across, down = self._tile, -(-self.width // self._tile), -(-self.height // self._tile)
+            size = (across * down + 7) // 8
+            bits = int.from_bytes(self._squares[n * size:(n + 1) * size], 'little')
+            found = []
+            for y in range(down):
+                start = None
+                for x in range(across + 1):
+                    if x < across and bits >> (y * across + x) & 1:
+                        start = x if start is None else start
+                    elif start is not None:
+                        found.append(QRect(start * tile, y * tile, (x - start) * tile, tile)
+                                     & QRect(0, 0, self.width, self.height))
+                        start = None
+            self._changes[n] = found
+        return self._changes.get(n, [])
 
     def image(self, clip: str, at: int, dark: bool, box: QRect | None = None) -> QImage:
         """A frame, or the part of it in that box."""
@@ -88,7 +112,7 @@ class _Drawings:
         if len(raw) != 2 + 8 * count + self.width * self.height:        # Qt would read on past its end
             raise ValueError(f'a frame of {len(raw)} bytes')
         colours = struct.unpack_from(f'<{count}I', raw, 2 if dark else 2 + 4 * count)
-        image = QImage(raw[2 + 8 * count:], self.width, self.height, self.width, QImage.Format_Indexed8)
+        image = QImage(memoryview(raw)[2 + 8 * count:], self.width, self.height, self.width, QImage.Format_Indexed8)
         if box is not None:
             image = image.copy(box)
         image.setColorTable(list(colours))
@@ -131,6 +155,7 @@ class Blossom(QObject):
         self._words: tuple = ()                 # the places of the words over it, in the window
         self._mask: QImage | None = None
         self._mask_key = None
+        self._coverage_key = None
         self._looked = 0.0
         self._bed = _Bed(self, window) if bed else None
         self._timer = QTimer(self)
@@ -214,10 +239,20 @@ class Blossom(QObject):
         if not step or not self.drawings.moves:
             shown.update(QRect(corner, place.size()))
             return
-        box = self.drawings.moves[self.drawings.clips[self.clip][0] + self.at]
+        n = self.drawings.clips[self.clip][0] + self.at
         across, down = place.width() / self.drawings.width, place.height() / self.drawings.height
-        box = QRectF(box.x() * across, box.y() * down, box.width() * across, box.height() * down)
-        shown.update(box.toAlignedRect().adjusted(-1, -1, 1, 1).translated(corner))
+        region = QRegion()
+        for box in self._squares() or [self.drawings.moves[n]]:
+            box = QRectF(box.x() * across, box.y() * down, box.width() * across, box.height() * down)
+            region += box.toAlignedRect().adjusted(-1, -1, 1, 1)
+        shown.update(region.translated(corner))
+
+    def _squares(self) -> list[QRect]:
+        """What this frame changes, in squares, where drawing them one by one is cheaper than the box round
+        them: not between whole pixels of the screen (100%), where sizing each costs more than it saves."""
+        if self._size(self._window.devicePixelRatioF())[0] % self.drawings.width:
+            return []
+        return self.drawings.changes(self.drawings.clips[self.clip][0] + self.at)
 
     def eventFilter(self, obj, event) -> bool:
         kind = event.type()
@@ -262,9 +297,13 @@ class Blossom(QObject):
                 near = words.adjusted(-_ROOM, -_ROOM, _ROOM, _ROOM).translated(-place.topLeft())
                 under += QRect(QPoint(near.left() // _SOFT, near.top() // _SOFT),
                                QPoint(near.right() // _SOFT, near.bottom() // _SOFT))
-            flower = self.drawings.image('loop', 0, not dark).scaled(small)
-            petals = [QPoint(x, y) for y in range(small.height()) for x in range(small.width())
-                      if flower.pixelColor(x, y).alpha() == 255]
+            # Text can move on every scroll. The flower silhouette does not.
+            if self._coverage_key != (small, dark):
+                flower = self.drawings.image('loop', 0, not dark).scaled(small)
+                self._coverage = [QPoint(x, y) for y in range(small.height()) for x in range(small.width())
+                                  if flower.pixelColor(x, y).alpha() == 255]
+                self._coverage_key = (small, dark)
+            petals = self._coverage
             much = sum(under.contains(spot) for spot in petals) > _MUCH * max(1, len(petals))
             whole = _WHOLE[dark] if much else 1.0
             image = QImage(small, QImage.Format_ARGB32_Premultiplied)
@@ -285,15 +324,10 @@ class Blossom(QObject):
             before = self.clip, (self.at - 1) % self.drawings.clips[self.clip][1], *key[2:]
             box = self._moved(ratio) if before == self._picture_key else None
             if box is None:
-                self._picture = QPixmap.fromImage(self._drawn(place, ratio, None))
+                self._picture = QPixmap.fromImage(self._drawn(place, ratio))
                 self._picture.setDevicePixelRatio(ratio)
             else:                               # the last frame, with only what moved drawn again
-                part, cell = self._drawn(place, ratio, box), self._size(ratio)[0] / self.drawings.width
-                part.setDevicePixelRatio(ratio)
-                painter = QPainter(self._picture)
-                painter.setCompositionMode(QPainter.CompositionMode_Source)
-                painter.drawImage(QPointF(box.x() * cell / ratio, box.y() * cell / ratio), part)
-                painter.end()
+                self._draw_moved(place, ratio, box)
             self._picture_key = key
         return self._picture
 
@@ -310,26 +344,50 @@ class Blossom(QObject):
         return QRect(left, top, -((left - box.x() - box.width()) // step) * step,
                      -((top - box.y() - box.height()) // step) * step) & whole
 
-    def _drawn(self, place: QRect, ratio: float, box: QRect | None) -> QImage:
-        """The frame, or that box of it, in pixels of the screen and dimmed under the words."""
-        image = self.drawings.image(self.clip, self.at, theme.is_dark(), box)
+    def _draw_moved(self, place: QRect, ratio: float, around: QRect) -> None:
+        cell = self._size(ratio)[0] / self.drawings.width
+        image = self.drawings.image(self.clip, self.at, theme.is_dark(), around)
+        self._picture.setDevicePixelRatio(1)
+        painter = QPainter(self._picture)
+        painter.setCompositionMode(QPainter.CompositionMode_Source)
+        drawn = QRegion()
+        for box in self._squares() or [around]:
+            box &= around
+            part = image if box == around else image.copy(box.translated(-around.topLeft()))
+            part = self._sized(part, cell, cell)
+            at = QPoint(round(box.x() * cell), round(box.y() * cell))
+            painter.drawImage(at, part)
+            drawn += QRect(at, part.size())
+        if self._words:
+            painter.setClipRegion(drawn)
+            self._dim(painter, place, ratio)
+        painter.end()
+        self._picture.setDevicePixelRatio(ratio)
+
+    def _drawn(self, place: QRect, ratio: float) -> QImage:
+        """The frame in pixels of the screen, dimmed under the words."""
         width, height = self._size(ratio)
-        across, down = width / self.drawings.width, height / self.drawings.height
-        size = QSize(round(image.width() * across), round(image.height() * down))
-        if width % self.drawings.width == 0:
-            image = image.scaled(size)
-        else:                                   # each pixel of the art made whole pixels, then to size
-            image = image.scaled(image.size() * 3).scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        image = self._sized(self.drawings.image(self.clip, self.at, theme.is_dark()),
+                            width / self.drawings.width, height / self.drawings.height)
         if self._words:
             painter = QPainter(image)
-            painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
-            painter.setRenderHint(QPainter.SmoothPixmapTransform)
-            if box is not None:
-                painter.translate(-round(box.x() * across), -round(box.y() * down))
-            shade = self._shade(place)
-            painter.drawImage(QRectF(0, 0, shade.width() * _SOFT * ratio, shade.height() * _SOFT * ratio), shade)
+            self._dim(painter, place, ratio)
             painter.end()
         return image
+
+    @staticmethod
+    def _sized(image: QImage, across: float, down: float) -> QImage:
+        size = QSize(round(image.width() * across), round(image.height() * down))
+        if across % 1 == 0:
+            return image.scaled(size)
+        # each pixel of the art made whole pixels, then to size
+        return image.scaled(image.size() * 3).scaled(size, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+
+    def _dim(self, painter: QPainter, place: QRect, ratio: float) -> None:
+        painter.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        shade = self._shade(place)
+        painter.drawImage(QRectF(0, 0, shade.width() * _SOFT * ratio, shade.height() * _SOFT * ratio), shade)
 
     def paint(self, painter: QPainter, region: QRegion) -> None:
         place = self.rect()
