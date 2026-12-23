@@ -24,13 +24,14 @@ from pathlib import Path
 from PySide6.QtCore import QAbstractListModel, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
-                               QRadioButton, QStyle, QTextEdit, QWidget)
+                               QRadioButton, QScrollArea, QStyle, QTextEdit, QWidget)
 
 from . import suitetheme as theme
 
 CELL = 1.5                  # px: a pixel of the art
 WAIT_MS = 5000              # between looks at whether it may move: on battery, or with another window in front
 WORDS_S = 1.0               # between looks at where the words are, while it moves
+SCROLL_MS = 80              # ...and while a page is scrolled
 _DIM = (0.28, 0.5)          # how much of the flower is left under words: in a dark window, a light one
 _WHOLE = (0.5, 0.75)        # ...and of all of it, once words run over a good part (patches of it looked like boxes)
 _MUCH = 0.12                # that part, of its petals
@@ -136,6 +137,9 @@ class Blossom(QObject):
         self._bed = _Bed(self, window) if bed else None
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
+        self._scrolled = QTimer(self, singleShot=True, interval=SCROLL_MS)
+        self._scrolled.timeout.connect(self._find_words)
+        self._pages: set = set()                # the scroll bars it listens to
         window.installEventFilter(self)
         self._settle()
 
@@ -246,10 +250,23 @@ class Blossom(QObject):
         """A page of the window was turned: look for the words over it again, once the new one is laid out."""
         QTimer.singleShot(0, self, self._find_words)
 
+    def _follow_pages(self) -> None:
+        """Have a page that is scrolled say so (the rows of a list are found again each second)."""
+        for page in self._window.findChildren(QScrollArea):
+            bar = page.verticalScrollBar()
+            if bar not in self._pages:
+                self._pages.add(bar)
+                bar.valueChanged.connect(self._page_scrolled)
+
+    def _page_scrolled(self, _value: int) -> None:
+        if not self._scrolled.isActive():       # not put off by each next notch
+            self._scrolled.start()
+
     def _find_words(self) -> None:
         self._looked = time.perf_counter()
         if not self._dims or not self._window.isVisible():
             return
+        self._follow_pages()
         found = tuple(words_over(self._window, self.rect(), self._bed))
         if found != self._words:
             self._words = found
