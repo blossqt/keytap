@@ -54,6 +54,22 @@ a = Analysis(
     noarchive=False,
 )
 
+# Left out: parts of Qt nothing here loads, about 13 MB of the download.
+#   opengl32sw.dll       a software OpenGL, for windows drawn with OpenGL; these are drawn by the processor
+#   qdirect2d.dll        another way of drawing windows, used only when asked for by name
+#   Qt's OpenSSL         for HTTPS through Qt (Python, which does the downloading, has its own copy)
+#   translations         Qt's own words in other languages, never loaded
+def unused(dest):
+    dest = dest.replace('\\', '/').lower()
+    name = dest.rsplit('/', 1)[-1]
+    return (name in ('opengl32sw.dll', 'qdirect2d.dll', 'qopensslbackend.dll',
+                     'libcrypto-3-x64.dll', 'libssl-3-x64.dll')
+            or dest.startswith('pyside6/translations/'))
+
+
+a.binaries = [entry for entry in a.binaries if not unused(entry[0])]
+a.datas = [entry for entry in a.datas if not unused(entry[0])]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
