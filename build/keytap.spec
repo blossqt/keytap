@@ -40,7 +40,7 @@ a = Analysis(
     [os.path.join(app_dir, 'main.py')],
     pathex=[app_dir],
     binaries=qt_plugin_binaries,
-    datas=[(os.path.join(app_dir, 'keytap', 'ui', 'backdrop.jpg'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'blossom.bloom'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-Regular.ttf'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-OFL.txt'), os.path.join('keytap', 'ui')),     # the settings' faint photo, the vault's flower
+    datas=[(os.path.join(app_dir, 'keytap', 'ui', 'blossom.bloom'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-Regular.ttf'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-OFL.txt'), os.path.join('keytap', 'ui')),     # the windows' flower
            (os.path.join(app_dir, 'keytap', 'words.txt'), 'keytap'),           # the generator's passphrase words
            (os.path.join(app_dir, 'keytap', 'public_suffix_list.dat'), 'keytap')],     # which hosts are one website
     hiddenimports=hiddenimports,

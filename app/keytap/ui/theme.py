@@ -20,8 +20,7 @@ from .suitetheme import *  # noqa: F401,F403 - the suite's look, used as theme.<
 from .suitetheme import is_dark
 
 
-BACKDROP = str(Path(__file__).with_name('backdrop.jpg'))     # AJ's blossom, on Unsplash, faint behind the settings window
-BLOSSOM = str(Path(__file__).with_name('blossom.bloom'))     # the vault window's flower (made in Hanami's build/blossoms)
+BLOSSOM = str(Path(__file__).with_name('blossom.bloom'))     # the windows' flower (made in Hanami's build/blossoms)
 
 
 @dataclass(frozen=True)

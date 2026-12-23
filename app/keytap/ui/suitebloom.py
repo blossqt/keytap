@@ -117,13 +117,14 @@ class Blossom(QObject):
     """corner: which corner of the window it grows from, 0 or 1 across and down; nudge: px from there
     (the drawing's own empty margins count); strength: its opacity in a dark window and in a light
     one; dims: under words. A drawing with a middle lies in the window's middle instead, and corner says
-    which edges its branch has to reach (None: neither)."""
+    which edges its branch has to reach (None: neither). focused: False for a window that never takes
+    the focus (Hanami's edge panel): it moves whenever that is shown."""
 
     def __init__(self, window: QWidget, file: str, corner=(1, 1), nudge=(0, 0), strength=(0.95, 0.8),
-                 dims: bool = True, bed: bool = True):
+                 dims: bool = True, bed: bool = True, focused: bool = True):
         super().__init__(window)
         self._window, self._corner, self._nudge, self._strength = window, corner, nudge, strength
-        self._dims = dims
+        self._dims, self._focused = dims, focused
         self.drawings = _Drawings(file)
         self.clip, self.at = 'loop', 0
         self._picture: QPixmap | None = None    # the frame shown, dimmed under the words
@@ -141,10 +142,11 @@ class Blossom(QObject):
     # ---------------------------------------------------------------- when it moves
     def _in_use(self) -> bool:
         window = self._window
-        return window.isVisible() and not window.isMinimized() and window.isActiveWindow()
+        return window.isVisible() and not window.isMinimized() \
+            and (window.isActiveWindow() or not self._focused)
 
     def _allowed(self) -> bool:
-        return theme.motion_on() and in_front(self._window) and not on_battery()
+        return theme.motion_on() and (in_front(self._window) or not self._focused) and not on_battery()
 
     def moving(self) -> bool:
         return self._timer.isActive() and self._timer.interval() != WAIT_MS
@@ -240,6 +242,10 @@ class Blossom(QObject):
         return False
 
     # ---------------------------------------------------------------- the words over it
+    def turned(self, *_) -> None:
+        """A page of the window was turned: look for the words over it again, once the new one is laid out."""
+        QTimer.singleShot(0, self, self._find_words)
+
     def _find_words(self) -> None:
         self._looked = time.perf_counter()
         if not self._dims or not self._window.isVisible():

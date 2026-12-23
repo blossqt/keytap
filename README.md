@@ -388,11 +388,6 @@ Builds, checks the exe is the version in `app\keytap\__init__.py` (keep
 `~\.keytap\release\`, and publishes the release Hanami installs from. See the
 top of `build\release.py`. The script is Hanami's, copied here.
 
-## Photo
-
-The cherry blossom faintly behind Keytap's settings window is a photo by AJ on Unsplash
-(https://unsplash.com/photos/McsNra2VRQQ), used under the Unsplash License.
-
 ## Public Suffix List
 
 Which part of an address is the website is told by the
