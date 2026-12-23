@@ -409,6 +409,13 @@ class EditingTests(unittest.TestCase):
         editor = self.editor()
         self.assertEqual(editor.name.text(), 'example.com')
         self.assertEqual(editor._rows(editor.uris)[0].uri.text(), 'https://example.com')
+        editor.discard()
+        # A page whose website isn't known: a name, and no address made up.
+        self.c.new_login_for(WindowInfo(hwnd=1, title='Router', class_name='X', pid=1,
+                                        exe_path='C:\\Edge\\msedge.exe'), 'http://192.168.1.1/')
+        editor = self.editor()
+        self.assertEqual(editor.name.text(), '192.168.1.1')
+        self.assertEqual([row.uri.text() for row in editor._rows(editor.uris) if row.uri.text()], [])
 
     # ------------------------------------------------------------------ the tools
 

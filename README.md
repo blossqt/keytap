@@ -35,7 +35,8 @@ In the list, **Enter** types it all, **Ctrl+U** just the username, **Ctrl+P**
 just the password, **Ctrl+T** the verification code. Right-click a login to
 copy from it instead (a copied password is kept out of Windows' clipboard
 history and cleared after 30 seconds). Tick **Always use this login in…**
-(Alt+A) and Keytap will not ask again for that program.
+(Alt+A) and Keytap will not ask again for that program. (Not offered where
+Keytap always asks: see below.)
 
 After typing a login that has an authenticator key, Keytap copies its current
 verification code, ready to paste on the next screen, as Bitwarden does.
@@ -129,7 +130,7 @@ browser. That covers a built-in browser (like the one in Claude's desktop app)
 and an app made of web pages (like Discord, whose sign-in is discord.com).
 There Keytap lists the logins saved for that website and remembers an
 *Always use* choice for the website rather than the program. A choice made for
-the program before still holds on that login's own website. A page a program
+the program before still holds where that login's address matches the page. A page a program
 serves itself (Steam's own screens, an app's `localhost` page) goes by the
 program, as other programs do. A login saved
 only for an Android app names no website, so it is only suggested, when its
@@ -151,9 +152,9 @@ little memory and CPU.
 Keytap types without asking only when it is sure:
 
 - **Remembered** - you ticked *Always use* in the list. This is kept on this
-  PC only (Settings → Remembered programs). Browsers, terminals and remote
-  desktops are remembered per window title rather than per program, and a
-  web page inside a program per website.
+  PC only (Settings → Remembered programs). Terminals and remote desktops are
+  remembered per window title rather than per program, and a web page (in a
+  browser or a program) per website.
 - **A URI on the login**, set in Bitwarden on any device:
   - `app://steam.exe` - this program (a full path works too)
   - `title://Sign in to Steam` - a window whose title contains that text
@@ -161,6 +162,24 @@ Keytap types without asking only when it is sure:
 - **The website**, for a login box on a web page inside a program: the one
   login saved for that website, as Bitwarden's extension would fill it. Keytap
   sees which page the box is on while the pop-up in login boxes is on.
+
+Where a web page is involved, the program or the window title is not enough:
+
+- On a page of a known website, a login tied only by `app://` or `title://` is
+  only suggested, unless it is also saved for that website or you ticked
+  *Always use* for it there.
+- In a browser where Keytap cannot tell the website (it cannot read the
+  address, or the page is `localhost` or on a private network), it always asks,
+  and does not offer *Always use*. So does any program for a web page on a
+  private network or a name with no website (`http://intranet`).
+- In any other program, the same goes for a box on a page that will not give
+  its address, or shows `about:`, `data:`, `blob:` or `javascript:` instead.
+  A page the program makes itself (`file:`, an address of the app's own,
+  `localhost`) goes by the program.
+
+What counts as one website follows the
+[Public Suffix List](https://publicsuffix.org/), which comes with Keytap: two
+people's pages on a shared host, such as `github.io`, are two websites.
 
 Websites follow the match detection set on each address in Bitwarden: the
 base domain unless you chose host, starts with, exact or a regular expression.
@@ -219,6 +238,9 @@ own sequence: add a custom field named `autotype`, for example
 | `{DELAY 500}` | waits half a second |
 | `{DELAY=50}` | 50 ms between keys from there on |
 | `{{}` `{}}` | a brace |
+
+The page is looked at again as each value goes in. If it is no longer the one
+the login was chosen for, nothing more goes in, and Keytap says so.
 
 Typing stops at once if another program comes to the front. Some games,
 remote desktops and virtual machines read keys rather than characters: turn on
@@ -340,6 +362,7 @@ Tests:
   passkey answers, checked byte for byte against Windows' own encoder.
 - `tests\test_signins.py` runs the sign-in flow against stand-ins for Windows
   and the person.
+- `tests\test_plain_text.py` checks that titles, names and errors are shown as they are, never as markup.
 - `tests\test_filling.py` covers filling in box by box: which boxes and which
   button, what is set and what is typed, with UI Automation stood in for.
 `tests\fill_test.py` fills real login windows - classic Windows, Qt, WPF and
@@ -369,6 +392,14 @@ top of `build\release.py`. The script is Hanami's, copied here.
 
 The cherry blossom faintly behind Keytap's settings window is a photo by AJ on Unsplash
 (https://unsplash.com/photos/McsNra2VRQQ), used under the Unsplash License.
+
+## Public Suffix List
+
+Which part of an address is the website is told by the
+[Public Suffix List](https://publicsuffix.org/), under the Mozilla Public License 2.0, in
+`app\keytap\public_suffix_list.dat`. To update it, take the current list from
+https://publicsuffix.org/list/public_suffix_list.dat, leave out the comments on each entry (they
+hold people's addresses) and keep the licence header and the section markers.
 
 ## Word list
 

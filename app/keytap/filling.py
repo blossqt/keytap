@@ -25,6 +25,9 @@ password boxes never say what they hold (SILENT: Windows' own, WPF ...). Discord
 (AccessKit, 2026-12-16) shows it: its username box takes a set value, its password box says
 nothing went wrong and stays empty - so it gets typed into, and then says a dot a character.
 
+The page a box is on is looked at again right before each value goes into it, and before the
+form is sent: one that has changed since the login was chosen gets nothing (more).
+
 Runs on FieldWatcher's UI Automation thread.
 """
 
@@ -71,12 +74,23 @@ class Box:
 
 @dataclass
 class Filled:
-    outcome: str                # 'filled'; 'nothing' (no box for it: type as before); 'failed'
+    outcome: str                # 'filled'; 'nothing' (no box for it: type as before); 'failed';
+    #                             'changed' (the page is not the one the login was chosen for)
     username: bool = False      # a username box was filled
     password: bool = False      # a password box was filled
     submitted: str = ''         # 'button', 'enter', or '' (not sent)
     typed: bool = False         # some box would not take its value and was typed into
     detail: str = ''
+
+
+class _PageChanged(Exception):
+    pass
+
+
+def _check(here, element) -> None:
+    """here(element): whether a box is still on the page the login was chosen for (None: unasked)."""
+    if here is not None and not here(element):
+        raise _PageChanged
 
 
 # --------------------------------------------------------------------------- choosing the boxes
@@ -194,7 +208,7 @@ def _scopes(automation, start, root, levels: int):
             return
 
 
-def find_form(automation, root, start, login_name):
+def find_form(automation, root, start, login_name, here=None):
     """(items, boxes, username index, password index, scope): the form round start, the box with
     the keyboard (None: the window's first password box decides). Looks up from start a level at
     a time, and stops at the first that holds both boxes."""
@@ -204,6 +218,8 @@ def find_form(automation, root, start, login_name):
         elements = [element for element, is_box in items if is_box]
         boxes = [_box(element) for element in elements]
         keep = [i for i, box in enumerate(boxes) if box is not None]
+        if start is not None and here is not None:      # the noted box's page, not another site's
+            keep = [i for i in keep if here(elements[i])]
         elements, boxes = [elements[i] for i in keep], [boxes[i] for i in keep]
         at = _index(automation, elements, start) if start is not None else None
         if start is not None and at is None:
@@ -288,7 +304,7 @@ def give_focus(automation, window, element, seconds: float = 0.8) -> bool:
     return False
 
 
-def key_in(automation, window, element, value: str, keys: tuple, password: bool) -> bool:
+def key_in(automation, window, element, value: str, keys: tuple, password: bool, here=None) -> bool:
     """Type value into a box that wouldn't take it set, over whatever it held, and see that it
     holds it.
 
@@ -304,6 +320,7 @@ def key_in(automation, window, element, value: str, keys: tuple, password: bool)
         telling = pattern is not None and (not password or element.CurrentFrameworkId in DOTTED)
     except Exception:  # noqa: BLE001
         pattern, before, telling = None, None, False
+    _check(here, element)
     if not _type_over(window, value, keys):
         return False
     if pattern is None:
@@ -315,11 +332,15 @@ def key_in(automation, window, element, value: str, keys: tuple, password: bool)
             automation.CompareElements(automation.GetFocusedElement(), element)
     except Exception:  # noqa: BLE001
         untouched = False
+    if untouched:
+        _check(here, element)
     if not untouched or typer.type_steps([('key', VK_RETURN)], window.pid, settle_ms=0) != typer.DONE:
         return _landed(element, pattern, value, password, before, seconds=1.1)
     time.sleep(0.15)
+    _check(here, element)
     if put(element, value, password):
         return True
+    _check(here, element)
     return _type_over(window, value, keys) and _landed(element, pattern, value, password, before, seconds=1.5)
 
 
@@ -386,34 +407,50 @@ def _wider(automation, items, scope, root):
         yield _items(automation, outer)
 
 
-def submit(automation, window, items, scope, root, last, keys) -> str:
+def submit(automation, window, items, scope, root, last, keys, here=None) -> str:
     """Send the form: its sign-in button, else Enter in last (the last box filled)."""
     if not typer.wait_for_keys_released():
         return ''           # a press with Ctrl or Alt held would be a different one
     button = _button_after(automation, items, last, scope, root)
+    if button is not None and here is not None and not here(button):
+        button = None
+    _check(here, last)
     if button is not None and _invoke(button):
         return 'button'
-    if give_focus(automation, window, last) and \
-            typer.type_steps([('key', VK_RETURN)], window.pid, settle_ms=0) == typer.DONE:
-        return 'enter'
+    if give_focus(automation, window, last):
+        _check(here, last)
+        if typer.type_steps([('key', VK_RETURN)], window.pid, settle_ms=0) == typer.DONE:
+            return 'enter'
     return ''
 
 
 def fill(automation, window, start, username: str | None, password: str | None, send: bool,
-         keys: tuple, login_name) -> Filled:
+         keys: tuple, login_name, here=None) -> Filled:
     """Fill the login form in window: username (None: not asked for) into its username box,
     password into its password box, then send it if asked.
 
     start is the box that had the keyboard when the hotkey was pressed, if known. keys is
-    (compatibility typing, delay between keys) for a box that has to be typed into."""
+    (compatibility typing, delay between keys) for a box that has to be typed into. here(element)
+    says whether a box is still on the page the login was chosen for."""
+    try:
+        return _fill(automation, window, start, username, password, send, keys, login_name, here)
+    except _PageChanged:
+        return Filled('changed')
+
+
+def _fill(automation, window, start, username, password, send, keys, login_name, here) -> Filled:
     root = automation.ElementFromHandle(window.hwnd)
     if start is not None:
         try:
-            if start.CurrentControlType != UIA_EDIT or not within(automation, start, root):
-                start = None
+            if not within(automation, start, root):
+                return Filled('changed')            # the box noted is gone: no other box instead
+            if start.CurrentControlType != UIA_EDIT:
+                start = None                        # it was no box
         except Exception:  # noqa: BLE001
-            start = None
-    form = find_form(automation, root, start, login_name)
+            return Filled('changed')
+    if start is not None:
+        _check(here, start)
+    form = find_form(automation, root, start, login_name, here)
     if form is None:
         return Filled('nothing')
     items, elements, boxes, name_at, password_at, scope = form
@@ -436,9 +473,11 @@ def fill(automation, window, start, username: str | None, password: str | None, 
         element = elements[at]
         if read_only(element):
             continue
+        _check(here, element)
+        checked = {} if here is None else {'here': here}
         if put(element, value, secret):
             pass
-        elif key_in(automation, window, element, value, keys, secret):
+        elif key_in(automation, window, element, value, keys, secret, **checked):
             done.typed = True
         else:
             done.outcome = 'failed'
@@ -452,5 +491,9 @@ def fill(automation, window, start, username: str | None, password: str | None, 
     if last is None:
         return Filled('nothing')
     if send:
-        done.submitted = submit(automation, window, items, scope, root, last, keys)
+        checked = {} if here is None else {'here': here}
+        try:
+            done.submitted = submit(automation, window, items, scope, root, last, keys, **checked)
+        except _PageChanged:
+            done.submitted = 'moved on'         # filled, and the form went on (or closed) by itself
     return done
