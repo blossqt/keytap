@@ -12,7 +12,7 @@ from PySide6.QtCore import QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter
 from PySide6.QtWidgets import QMenu, QWidget
 
-from ..matching import JUST, LINKED, PAGE, URI
+from ..matching import JUST, LINKED, PAGE, UNREADABLE_PAGE, URI
 from . import icons, theme
 from .card import place as place_window, to_logical, to_physical
 
@@ -98,7 +98,7 @@ class InlineMenu(QWidget):
 
     def describe(self) -> dict:
         return {'visible': self.isVisible(), 'kind': self.field.kind if self.field else '',
-                'page': self.field.page if self.field else '',
+                'page': self.field.page if self.field and self.field.page != UNREADABLE_PAGE else '',
                 'rows': [title for _, _, title, _, _ in self._rows]}
 
     def menu_actions(self, index: int) -> list[tuple[str, bool]]:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
@@ -21,6 +23,14 @@ def _note(text: str) -> QLabel:
     label.setWordWrap(True)
     label.setEnabled(False)
     return label
+
+
+def _plain(text: str, *args, **kwargs) -> QLabel:
+    """A settings line (suitesettings.label) holding words from outside: never read as markup."""
+    line = label('', *args, **kwargs)
+    line.setTextFormat(Qt.PlainText)
+    line.setText(text)
+    return line
 
 
 def bring_up(dialog: QDialog) -> None:
@@ -87,7 +97,7 @@ class SignInDialog(QDialog):
         self.state.setWordWrap(True)
         layout.addWidget(self.state)
 
-        other = theme.Label('<a href="#">Use an API key or single sign-on instead</a>')
+        other = theme.Label('<a href="#">Use an API key or single sign-on instead</a>', rich=True)
         other.linkActivated.connect(self._tool_console)
         layout.addWidget(other)
 
@@ -213,7 +223,7 @@ class SettingsDialog(QDialog):
             if status.server:
                 account += f' on {status.server}'
         row = QHBoxLayout()
-        row.addWidget(label(account), 1)
+        row.addWidget(_plain(account), 1)
         if status.state not in ('unauthenticated', 'missing'):
             sign_out = QPushButton('Sign out')
             sign_out.clicked.connect(self._sign_out)
@@ -251,7 +261,7 @@ class SettingsDialog(QDialog):
         box.addLayout(rows)
         problems = controller.hotkey_problems
         if problems:
-            box.addWidget(label('\n'.join(problems.values()), SMALL, role='error', wrap=True))
+            box.addWidget(_plain('\n'.join(problems.values()), SMALL, role='error', wrap=True))
         layout.addWidget(box_frame)
 
         box_frame, box = section('Auto-type sequence')
@@ -408,6 +418,7 @@ class SettingsDialog(QDialog):
         buttons.rejected.connect(self.reject)
         bottom = QHBoxLayout()
         self._versions = label('', 9, role='dim')
+        self._versions.setTextFormat(Qt.PlainText)
         self._show_version(controller.cli_version)
         bottom.addWidget(self._versions)
         if not controller.cli_version and controller.vault.available:
@@ -430,10 +441,10 @@ class SettingsDialog(QDialog):
     def _show_passkeys(self, status, error) -> None:
         try:
             if error is not None or status is None:
-                self._passkey_steps.setText(f'Could not check: {error}')
+                self._passkey_steps.setText(f'Could not check: {html.escape(str(error))}')
                 return
             if status['why']:
-                self._passkey_steps.setText(status['why'])
+                self._passkey_steps.setText(html.escape(status['why']))
                 return
             steps = [('Windows trusts Keytap\'s certificate', status['trusted']),
                      ('Keytap\'s package is registered for this folder', status['registered']),
@@ -517,7 +528,7 @@ class SettingsDialog(QDialog):
                 try:
                     text = hotkeys.normalize(text)
                 except hotkeys.HotkeyError as error:
-                    QMessageBox.warning(self, 'Keytap', f'{text}: {error}.')
+                    theme.message_box(QMessageBox.Warning, f'{text}: {error}.', parent=self).exec()
                     return
             keys[action] = text
         if keys['type'] and keys['type'] == keys['pick']:
@@ -525,7 +536,7 @@ class SettingsDialog(QDialog):
             return
         problem = sequence.check(self._sequence.text())
         if problem:
-            QMessageBox.warning(self, 'Keytap', f'The typing sequence will not work: {problem}.')
+            theme.message_box(QMessageBox.Warning, f'The typing sequence will not work: {problem}.', parent=self).exec()
             return
         self.settings.hotkeys = keys
         self.settings.sequence = self._sequence.text()
@@ -569,15 +580,14 @@ class WelcomeDialog(QDialog):
         pick_key = hotkeys_now.get('pick') or 'the other hotkey'
         steps = [
             '<b>1.</b> Click into the username box of any program.',
-            f'<b>2.</b> Press <b>{type_key}</b>. Keytap types the login for that program and '
+            f'<b>2.</b> Press <b>{html.escape(type_key)}</b>. Keytap types the login for that program and '
             'presses Enter, or asks which login to use.',
             f'<b>3.</b> In the list, tick <i>Always use</i> and it will not ask again for that '
-            f'program. <b>{pick_key}</b> always lets you choose.',
+            f'program. <b>{html.escape(pick_key)}</b> always lets you choose.',
             '<b>Or click into a login box.</b> Most programs show your logins under it.',
         ]
-        text = theme.Label('<br><br>'.join(steps))
+        text = theme.Label('<br><br>'.join(steps), rich=True)
         text.setWordWrap(True)
-        text.setTextFormat(Qt.RichText)
         layout.addWidget(text)
         self.startup = QCheckBox('Start Keytap when I sign in to Windows')
         self.startup.setChecked(True)

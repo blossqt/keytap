@@ -14,7 +14,8 @@ Two layers, so programs Keytap has no business with are never disturbed:
 A box on a web page inside a program - an app's built-in browser, or an app
 made of web pages, like Discord - also says which page: Chromium gives each
 page's document its address as its value. Keytap then goes by that website,
-as Bitwarden's extension would in a browser.
+as Bitwarden's extension would in a browser. A page that would not give its
+address is reported as unreadable, so nothing is typed there without asking.
 
 Before typing after one of Keytap's own cards had the keyboard (the picker, an
 unlock), the box it came from gets it back, and Keytap types only once that
@@ -30,6 +31,7 @@ from __future__ import annotations
 import ctypes
 import itertools
 import queue
+import re
 import sys
 import threading
 import time
@@ -37,10 +39,12 @@ import traceback
 from collections.abc import Callable
 from ctypes import wintypes
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import filling, win32
+from .matching import UNREADABLE_PAGE, page_site, same_page
 
 EVENT_SYSTEM_FOREGROUND = 0x0003
 EVENT_OBJECT_FOCUS = 0x8005
@@ -54,6 +58,7 @@ UIA_VALUE_PATTERN = 10002
 UIA_EDIT = 50004
 UIA_DOCUMENT, UIA_PANE, UIA_CUSTOM, UIA_GROUP = 50030, 50033, 50025, 50026
 TREE_SCOPE_DESCENDANTS = 4
+_DOCUMENTS_UP = 8               # how far up past documents that give no address
 _ANCESTORS_TO_SEARCH = 3        # how far up from a text box to look for its password box
 _NOT_LOGIN_WORDS = ('search', 'find', 'filter', 'chat', 'message', 'comment', 'url', 'address')
 # ...unless it says it is for signing in: "Username or email address" is a login box.
@@ -79,7 +84,7 @@ class LoginField:
     kind: str
     rect: tuple[int, int, int, int]     # the box, in physical screen pixels
     key: tuple                          # UI Automation's id for the box, to know it again
-    page: str = ''                      # the address of the web page it is on, if it is on one
+    page: str = ''                      # its web page, as page_address says it ('' for none)
 
 
 def _automation():
@@ -131,12 +136,15 @@ def is_login_name(words: str) -> bool:
 
 
 def page_address(automation, element) -> str:
-    """The address of the web page a box is on, or '' if it is not on one.
+    """The address of the web page a box is on; UNREADABLE_PAGE if it is on a page whose
+    address can't be told, or the program would not answer; '' if it is on none, or on a page
+    the program makes itself (file:, app:, tauri: and the like), where the program says which
+    login it wants.
 
     Only Chromium's pages count (Chrome, Edge, Electron, WebView2, CEF): their
     documents' value is the page's address. Another program's document - a
-    rich text box, say - has its text as its value instead. A page that will
-    not say counts as none: the box is still offered, by its program."""
+    rich text box, say - has its text as its value instead. A part of a page can call itself a
+    document (role="document") and has no address: the look goes on up, to the page itself."""
     try:
         pages = automation.CreateAndCondition(
             automation.CreatePropertyCondition(UIA_CONTROL_TYPE_PROPERTY, UIA_DOCUMENT),
@@ -148,16 +156,35 @@ def page_address(automation, element) -> str:
             page = element
         else:
             page = automation.CreateTreeWalker(pages).GetParentElement(element)
-        if not page or page.CurrentProcessId != element.CurrentProcessId:     # comtypes: NULL is falsy
-            return ''
-        from comtypes.gen import UIAutomationClient as uia
-        pattern = page.GetCurrentPattern(UIA_VALUE_PATTERN)
-        if not pattern:
-            return ''
-        address = str(pattern.QueryInterface(uia.IUIAutomationValuePattern).CurrentValue or '').strip()
+        seen = False
+        for _ in range(_DOCUMENTS_UP):
+            if not page or page.CurrentProcessId != element.CurrentProcessId:     # comtypes: NULL is falsy
+                break
+            seen = True
+            address = _value_of(page)
+            scheme = re.match(r'([A-Za-z][A-Za-z0-9+.-]*):', address)
+            scheme = scheme[1].lower() if scheme else ''
+            if scheme in ('about', 'data', 'blob', 'javascript'):
+                return UNREADABLE_PAGE                  # one that names no website
+            if scheme and not re.search(r'\s', address):         # an address, not a part's own words
+                if scheme not in ('http', 'https'):
+                    return ''
+                return address if urlparse(address).hostname else UNREADABLE_PAGE
+            if page.CurrentAutomationId == 'RootWebArea':
+                break
+            page = automation.CreateTreeWalker(pages).GetParentElement(page)
     except Exception:  # noqa: BLE001 - the program went away, or would not answer
+        return UNREADABLE_PAGE
+    return UNREADABLE_PAGE if seen else ''
+
+
+def _value_of(page) -> str:
+    """A document's value, '' if it gives none."""
+    from comtypes.gen import UIAutomationClient as uia
+    pattern = page.GetCurrentPattern(UIA_VALUE_PATTERN)
+    if not pattern:
         return ''
-    return address if address.lower().startswith(('https://', 'http://')) else ''
+    return str(pattern.QueryInterface(uia.IUIAutomationValuePattern).CurrentValue or '').strip()
 
 
 def probe() -> str:
@@ -250,36 +277,43 @@ class FieldWatcher(QObject):
         """Note which box in this window has the keyboard, before a card of Keytap's takes it,
         so give_back can return it to that same box. then() runs once it is noted."""
         def noted(answer) -> None:
-            self._held_page = answer if answer else None
+            # None: not noted in time. With no UI Automation at all, only a Chromium window may be a page.
+            if answer is None and (not self.failed or window.class_name in _CHROMIUM_CLASSES):
+                answer = window.hwnd, UNREADABLE_PAGE
+            self._held_page = answer
             then()
         self._held_page = None
         self._request('hold', window, noted, wait_ms=1000, fallback=None)
 
     def page(self, window) -> str:
-        """The address of the web page whose box has the keyboard in this window, or ''. The watched
-        box's, else the one hold() noted - in a browser, which is not watched."""
+        """The web page whose box has the keyboard in this window, as page_address says it. The
+        watched box's, else the one hold() noted - in a browser, which is not watched."""
         field = self.current(window)
         if field is not None and field.page:
             return field.page
         held = self._held_page
         return held[1] if held and held[0] == window.hwnd else ''
 
-    def give_back(self, window, then: Callable[[bool], None]) -> None:
+    def give_back(self, window, then: Callable[[bool | None], None], page: str | None = None) -> None:
         """Hand the keyboard back to the box hold() noted in this window (the window is already in
         front), and say whether that box has it. then(False) if the box is gone or the keyboard
         went elsewhere: Claude's app, say, puts it on its own page rather than back in the box
-        in its browser, and typing there would send a password to the wrong place."""
-        self._request('give', window, then, wait_ms=3000, fallback=False)
+        in its browser, and typing there would send a password to the wrong place. page: what
+        page() said as the login was chosen; then(None) if the box's page is no longer that."""
+        self._request('give', window, then, wait_ms=3000, fallback=False, payload=(page,))
 
     def fill(self, window, username: str | None, password: str | None, send: bool, keys: tuple,
-             then: Callable[[filling.Filled | None], None]) -> None:
+             then: Callable[[filling.Filled | None], None], page: str = '') -> None:
         """Fill the login form in this window box by box (filling.fill), from the box hold()
-        noted. then(Filled), or then(None) if the program took too long to answer."""
+        noted, and only where its page is still what page() said as the login was chosen.
+        then(Filled), or then(None) if the program took too long to answer."""
         self._request('fill', window, then, wait_ms=20000, fallback=None,
-                      payload=(username, password, send, keys))
+                      payload=(username, password, send, keys, page))
 
     def _request(self, kind: str, window, then, wait_ms: int, fallback, payload=()) -> None:
         unavailable = {'hold': None, 'give': True, 'fill': filling.Filled('nothing')}[kind]
+        if kind == 'give' and payload[0] and page_site(payload[0]):
+            unavailable = None              # a website was expected, and it cannot be looked at
         if self.failed:                 # no UI Automation here at all: nothing to note, check or fill
             QTimer.singleShot(0, lambda: then(unavailable))
             return
@@ -349,7 +383,7 @@ class FieldWatcher(QObject):
                     held, address = self._held_address(automation, window, self._hold(automation, window))
                     self._relay.answered.emit(number, (window.hwnd, address))
                 elif kind == 'give':
-                    self._relay.answered.emit(number, self._give(automation, window, held))
+                    self._relay.answered.emit(number, self._give(automation, window, held, *payload))
                 else:
                     self._relay.answered.emit(number, self._fill(automation, window, held, *payload))
             looks = [r for r in requests if r[0] == 'look']
@@ -369,53 +403,66 @@ class FieldWatcher(QObject):
 
     @staticmethod
     def _hold(automation, window):
+        """(hwnd, the box with the keyboard); None if none is in this window; (hwnd, None) if
+        the program would not say."""
         try:
             element = automation.GetFocusedElement()
             if element and _in_window(automation, element, window):
                 return window.hwnd, element
         except Exception:  # noqa: BLE001 - the program went away, or would not answer
-            pass
+            return window.hwnd, None
         return None
 
     @staticmethod
     def _held_address(automation, window, held) -> tuple:
-        """The noted box, and the address of the web page it is on ('' for none). A browser builds
+        """The noted box, and the web page it is on, as page_address says it. A browser builds
         its tree only once first asked, so its first answer can be the window rather than the
-        page: then it is asked once more."""
+        page: then it is asked once more. A box that could not be asked for, or about, counts
+        as on an unreadable page, and stays so unless the second answer gives an address."""
+        address = ''
         for attempt in range(2):
-            address = page_address(automation, held[1]) if held is not None else ''
-            if address or window.class_name not in _CHROMIUM_CLASSES or attempt:
-                return held, address
+            if held is not None:
+                answer = UNREADABLE_PAGE if held[1] is None else page_address(automation, held[1])
+                address = answer or address
+            if address not in ('', UNREADABLE_PAGE) or window.class_name not in _CHROMIUM_CLASSES or attempt:
+                break
             time.sleep(0.25)
-            held = FieldWatcher._hold(automation, window) or held
-        return held, ''
+            again = FieldWatcher._hold(automation, window)
+            if again is not None and (again[1] is not None or held is None):
+                held = again
+        return (held if held is not None and held[1] is not None else None), address
 
     @staticmethod
-    def _fill(automation, window, held, username, password, send, keys) -> filling.Filled:
+    def _fill(automation, window, held, username, password, send, keys, page='') -> filling.Filled:
         start = held[1] if held is not None and held[0] == window.hwnd else None
         try:
-            return filling.fill(automation, window, start, username, password, send, keys, is_login_name)
+            return filling.fill(automation, window, start, username, password, send, keys, is_login_name,
+                                lambda element: same_page(page_address(automation, element), page))
         except Exception as error:  # noqa: BLE001 - the program went away, or would not answer
             traceback.print_exc()
             return filling.Filled('failed', detail=str(error))
 
     @staticmethod
-    def _give(automation, window, held) -> bool:
+    def _give(automation, window, held, page=None) -> bool | None:
         if held is None or held[0] != window.hwnd:
-            return True             # nothing noted for this window (a program UI Automation can't see): as before
+            # Nothing noted for this window (a program UI Automation can't see): as before,
+            # unless a website was expected.
+            return None if page and page_site(page) else True
         element = held[1]
         try:
-            if automation.CompareElements(automation.GetFocusedElement(), element):
-                return True
-            element.SetFocus()
-            deadline = time.monotonic() + 0.8          # a web page moves its focus a moment later
-            while time.monotonic() < deadline:
-                if automation.CompareElements(automation.GetFocusedElement(), element):
-                    return True
-                time.sleep(0.05)
+            there = automation.CompareElements(automation.GetFocusedElement(), element)
+            if not there:
+                element.SetFocus()
+                deadline = time.monotonic() + 0.8      # a web page moves its focus a moment later
+                while not there and time.monotonic() < deadline:
+                    there = automation.CompareElements(automation.GetFocusedElement(), element)
+                    if not there:
+                        time.sleep(0.05)
         except Exception:  # noqa: BLE001 - the box, or its program, is gone
-            pass
-        return False
+            return False
+        if there and page is not None and not same_page(page_address(automation, element), page):
+            return None
+        return bool(there)
 
     @staticmethod
     def _inspect(automation, password_box, window) -> tuple[LoginField | None, bool]:
@@ -450,6 +497,6 @@ class FieldWatcher(QObject):
             # Signing in a step at a time: no password box yet. Only on a web page; the controller
             # decides whether the page is a sign-in.
             page = page_address(automation, element)
-            if page:
+            if page and page != UNREADABLE_PAGE:
                 return LoginField(window, 'identifier', box, key, page), False
         return None, False

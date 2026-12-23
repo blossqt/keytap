@@ -259,7 +259,7 @@ class GeneratorWindow(_Window):
         made = generator.generate(self.options)
         self.output.setText(made)
         self.output.setCursorPosition(0)        # a long passphrase shown from its start
-        self.output.setToolTip(made)
+        self.output.setToolTip(theme.plain_tip(made))
         if not made:
             self.output.setPlaceholderText('Requires an email address or domain')
             return
@@ -547,9 +547,10 @@ class SendsWindow(_Window):
         send = self.current or {}
         if not send.get('id'):
             return
-        answer = QMessageBox.question(self, 'Keytap', f'Delete the Send “{send.get("name")}”? Its link stops working.',
-                                      QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
-        if answer == QMessageBox.Yes:
+        box = theme.message_box(QMessageBox.Question, f'Delete the Send “{send.get("name")}”? Its link stops working.',
+                                QMessageBox.Yes | QMessageBox.Cancel, self)
+        box.setDefaultButton(QMessageBox.Cancel)
+        if box.exec() == QMessageBox.Yes:
             send_id = str(send['id'])
             self.controller.run_vault(lambda: self.controller.vault.delete_send(send_id), None,
                                       lambda _, error: self._after(error))

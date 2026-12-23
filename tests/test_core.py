@@ -14,6 +14,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'app'))
@@ -310,11 +312,14 @@ class MatchingTests(unittest.TestCase):
         w = window('steamwebhelper.exe', 'Sign in to Steam')
         mine = Login('v', 'store.steampowered.com', 'viridaria', 'x', uris=('https://store.steampowered.com',))
         for page in ('https://steamloopback.host/index.html', 'http://localhost:5173/login',
-                     'https://127.0.0.1:52144/rso', 'http://192.168.1.20/', 'https://ui.app.localhost/'):
+                     'https://127.0.0.1:52144/rso', 'https://ui.app.localhost/'):
             self.assertEqual(matching.page_site(page), '', page)
             self.assertEqual(matching.link_key(w, page), 'steamwebhelper.exe', page)
             found = matching.find(w, [mine], {'steamwebhelper.exe': 'v'}, page)
             self.assertEqual([(m.login.id, m.strength) for m in found], [('v', 'linked')], page)
+        # A private address is no website, and not this PC's own page either: ask.
+        found = matching.find(w, [mine], {'steamwebhelper.exe': 'v'}, 'http://192.168.1.20/')
+        self.assertEqual([(m.login.id, m.strength) for m in found], [('v', 'hint')])
         self.assertEqual(matching.page_site('https://www.instagram.com/x'), 'instagram.com')
         self.assertEqual(matching.page_site('https://8.8.8.8/'), '8.8.8.8')
 
@@ -333,6 +338,144 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual([(m.login.id, m.strength) for m in found], [('g', 'page')])
 
 
+    def test_a_program_or_title_alone_is_a_suggestion_on_a_web_page(self):
+        claude, page = window('claude.exe', 'Claude'), 'https://www.example.org/login'
+        by_program = Login('p', 'Desktop', 'me', 'x', uris=('app://claude.exe',))
+        by_title = Login('t', 'Titled', 'me', 'x', uris=('title://Claude',))
+        mine = Login('a', 'Account', 'me', 'x', uris=('https://example.org',))
+        for one in (by_program, by_title):
+            found = matching.find(claude, [one], {}, page)
+            self.assertEqual([m.strength for m in found], ['hint'])
+            self.assertIsNone(matching.sure_choice(found))
+            self.assertIs(matching.sure_choice(matching.find(claude, [one], {})), one, 'off any page: as before')
+        # A login saved for the page goes first, and is the one typed.
+        found = matching.find(claude, [by_program, mine], {}, page)
+        self.assertEqual([(m.login.id, m.strength) for m in found], [('a', 'page'), ('p', 'hint')])
+        self.assertIs(matching.sure_choice(found), mine)
+        # Saved for the page as well as tied to the program: the page's, and sure.
+        both = Login('b', 'Both', 'me', 'x', uris=('app://claude.exe', 'https://example.org'))
+        found = matching.find(claude, [both], {}, page)
+        self.assertEqual([m.strength for m in found], ['page'])
+        self.assertIs(matching.sure_choice(found), both)
+        # Remembered for the page's website: sure.
+        found = matching.find(claude, [by_program], {'claude.exe|site:example.org': 'p'}, page)
+        self.assertIs(matching.sure_choice(found), by_program)
+
+    def test_a_browser_on_an_unknown_website_never_types_by_itself(self):
+        chrome = window('chrome.exe', 'Sign in')
+        tied = Login('p', 'Tied', 'me', 'x', uris=('app://chrome.exe',))
+        titled = Login('t', 'Titled', 'me', 'x', uris=('title://Sign in',))
+        links = {matching.link_key(chrome): 'p'}
+        for page in ('', matching.UNREADABLE_PAGE, 'http://localhost:8000/', 'http://192.168.1.1/login'):
+            self.assertTrue(matching.unsure_place(chrome, page), page)
+            for logins, remembered in (([tied], links), ([titled], {}), ([tied], {}),
+                                       ([titled], {matching.link_key(chrome): matching.SITE_LINK + 'example.org'})):
+                found = matching.find(chrome, logins, remembered, page)
+                self.assertEqual([m.strength for m in found], ['hint'], page)
+                self.assertIsNone(matching.sure_choice(found), page)
+            self.assertIsNone(matching.sure_choice(matching.find(chrome, [tied], {}, page, just='p')), page)
+        self.assertFalse(matching.unsure_place(chrome, 'https://example.org/'))
+
+    def test_a_page_that_gives_no_address(self):
+        claude, page = window('claude.exe', 'Claude'), matching.UNREADABLE_PAGE
+        tied = Login('p', 'Tied', 'me', 'x', uris=('app://claude.exe',))
+        other = Login('o', 'Another', 'me', 'x')
+        self.assertEqual(matching.page_site(page), '')
+        self.assertEqual(matching.link_key(claude, page), 'claude.exe')
+        self.assertEqual(matching.describe(claude, page), 'claude.exe', 'the marker is never shown')
+        for links in ({}, {'claude.exe': 'p'}, {'claude.exe': 'o'}):
+            found = matching.find(claude, [tied, other], links, page)
+            self.assertTrue(found)
+            self.assertEqual({m.strength for m in found}, {'hint'})
+            self.assertIsNone(matching.sure_choice(found))
+
+    def test_other_accounts_still_suggested_beside_a_suggestion(self):
+        chrome = window('chrome.exe', 'Sign in')
+        mine = Login('v', 'Store', 'one', 'x', uris=('app://chrome.exe', 'https://store.steampowered.com'))
+        alt = Login('o', 'Alternate', 'two', 'y', uris=('https://steamcommunity.com',))
+        for window_, page in ((chrome, ''), (window('steamwebhelper.exe', 'Sign in'), matching.UNREADABLE_PAGE)):
+            found = matching.find(window_, [alt, mine], {matching.link_key(window_): 'v'}, page)
+            self.assertEqual([(m.login.id, m.strength) for m in found], [('v', 'hint'), ('o', 'site')])
+
+    def test_the_public_suffix_list(self):
+        for address, site in (
+                ('https://one.github.io/login', 'one.github.io'), ('https://a.two.github.io', 'two.github.io'),
+                ('https://one.vercel.app', 'one.vercel.app'), ('https://github.io', 'github.io'),
+                ('https://x.y.example.com.', 'example.com'), ('HTTPS://WWW.Example.CO.UK/', 'example.co.uk'),
+                ('https://co.uk', 'co.uk'), ('https://a.b.c.ck', 'b.c.ck'), ('https://c.ck', 'c.ck'),
+                ('https://a.www.ck', 'www.ck'), ('https://a.city.kobe.jp', 'city.kobe.jp'),
+                ('https://a.b.kobe.jp', 'a.b.kobe.jp'), ('https://a.example.invalidtld', 'example.invalidtld'),
+                ('https://www.食狮.公司.cn', '食狮.公司.cn'), ('https://www.xn--85x722f.xn--55qx5d.cn',
+                                                          'xn--85x722f.xn--55qx5d.cn'),
+                ('https://10.1.2.3/', '10.1.2.3')):
+            self.assertEqual(matching.site_of(address), site, address)
+        for group in matching._SAME_SITES:
+            for site in group:
+                self.assertEqual(matching.site_of(site), site)
+        login = Login('g', 'Pages', 'me', 'x', uris=('https://one.github.io',))
+        claude = window('claude.exe', 'Claude')
+        self.assertEqual(matching.find(claude, [login], {}, 'https://other.github.io/'), [])
+
+    def test_the_name_hinted_at_is_the_registered_one(self):
+        for address, name in (('https://github.com/login', 'github'), ('https://login.example.co.uk/x', 'example'),
+                              ('gmail.com', 'gmail'), ('https://accounts.google.com', 'google'),
+                              ('https://one.github.io', 'one'), ('https://a.two.vercel.app', 'two'),
+                              ('https://github.io', ''), ('https://www.github.io', ''), ('steam', 'steam'),
+                              ('http://localhost:80/', 'localhost'), ('http://10.0.0.1/', ''), ('www', '')):
+            self.assertEqual(matching._site_name(address), name, address)
+        login = Login('g', 'GitHub', 'me', 'x', uris=('https://github.com',))
+        self.assertEqual(matching.find(window('claude.exe', 'Claude'), [login], {}, 'https://other.github.io/'), [])
+
+    def test_without_the_list_a_website_is_the_whole_host(self):
+        saved = matching.PSL_FILE
+        folder = Path(tempfile.mkdtemp())
+        try:
+            (folder / 'short.dat').write_text('com\n', encoding='utf-8')       # cut short
+            for path in (folder / 'missing.dat', folder / 'short.dat'):
+                matching.PSL_FILE = path
+                matching._suffix_rules.cache_clear()
+                matching.site_of.cache_clear()
+                matching._site_name.cache_clear()
+                self.assertEqual(matching.site_of('https://login.example.com/x'), 'login.example.com')
+        finally:
+            matching.PSL_FILE = saved
+            matching._suffix_rules.cache_clear()
+            matching.site_of.cache_clear()
+            matching._site_name.cache_clear()
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+    def test_which_addresses_ask(self):
+        app_ = window('claude.exe', 'Claude')
+        self.assertEqual(matching.page_site('https://[2606:4700::1111]/x'), '2606:4700::1111')
+        self.assertEqual(matching.page_site('http://[::1]:80/'), '')
+        v6 = Login('6', 'Six', 'me', 'x', uris=('https://[2606:4700::1111]/',))
+        self.assertIs(matching.sure_choice(matching.find(app_, [v6], {}, 'https://[2606:4700::1111]/in')), v6)
+        for page, asks in (('http://intranet/', True), ('http://10.0.0.1/', True), ('http://[fd00::1]/', True),
+                           ('http://localhost/', False), ('http://127.0.0.2/', False), ('http://[::1]/', False),
+                           ('https://a.localhost/', False), ('https://steamloopback.host/', False), ('', False)):
+            self.assertEqual(matching.unsure_place(app_, page), asks, page)
+
+    def test_more_browsers(self):
+        def of(exe, class_name):
+            return WindowInfo(1, 'x', class_name, 1, f'C:\\x\\{exe}')
+        for exe in ('floorp.exe', 'mullvadbrowser.exe', 'palemoon.exe', 'basilisk.exe', 'seamonkey.exe',
+                    'chromium.exe', 'thorium.exe', 'duckduckgo.exe', 'sidekick.exe', 'whale.exe', 'browser.exe'):
+            self.assertTrue(matching.unsure_place(of(exe, 'X'), ''), exe)
+        self.assertTrue(matching.unsure_place(of('somefork.exe', 'MozillaWindowClass'), ''))
+        self.assertFalse(matching.unsure_place(of('thunderbird.exe', 'MozillaWindowClass'), ''))
+
+    def test_a_programs_or_websites_choice_on_a_page_needs_the_address_to_match(self):
+        claude, page = window('claude.exe', 'Claude'), 'https://www.example.org/login'
+        narrow = Login('n', 'Narrow', 'me', 'x', uris=('https://admin.example.org/',), uri_match=(matching.HOST,))
+        for links in ({'claude.exe': 'n'}, {'claude.exe': 'site:example.org'},
+                      {'claude.exe|site:example.org': 'site:example.org'}):
+            found = matching.find(claude, [narrow], links, page)
+            self.assertIsNone(matching.sure_choice(found), links)
+        found = matching.find(claude, [narrow], {'claude.exe|site:example.org': 'n'}, page)
+        self.assertIs(matching.sure_choice(found), narrow, 'chosen for this very website')
+
+
 class FocusTests(unittest.TestCase):
     def test_login_names(self):
         for name in ('Username or email address', 'Email address', 'Phone number, username, or email', 'Password',
@@ -340,6 +483,127 @@ class FocusTests(unittest.TestCase):
             self.assertTrue(focus.is_login_name(name), name)
         for name in ('Address and search bar', 'Search', 'Message #general', 'Filter', 'URL'):
             self.assertFalse(focus.is_login_name(name), name)
+
+    def test_what_page_a_box_is_on(self):
+        class Element:
+            CurrentControlType, CurrentFrameworkId = focus.UIA_DOCUMENT, 'Chrome'
+            CurrentProcessId = 1
+
+            def __init__(self, value):
+                self.value = value
+
+            def GetCurrentPattern(self, _):
+                if isinstance(self.value, Exception):
+                    raise self.value
+                value = self.value
+
+                class Pattern:
+                    def QueryInterface(self, _):
+                        return SimpleNamespace(CurrentValue=value)
+                return Pattern()
+
+        automation = SimpleNamespace(CreateAndCondition=lambda *a: None, CreatePropertyCondition=lambda *a: None)
+        uia = SimpleNamespace(IUIAutomationValuePattern=None)
+        gen = SimpleNamespace(UIAutomationClient=uia)
+        with mock.patch.dict(sys.modules, {'comtypes': SimpleNamespace(gen=gen), 'comtypes.gen': gen}):
+            def of(value):
+                return focus.page_address(automation, Element(value))
+            self.assertEqual(of('https://example.org/x'), 'https://example.org/x')
+            for value in ('', 'about:blank', 'data:text/html,x', 'blob:https://example.org/1', 'javascript:void(0)',
+                          OSError('no answer')):
+                self.assertEqual(of(value), matching.UNREADABLE_PAGE, value)
+            for value in ('file:///C:/app/index.html', 'app://-/index.html', 'tauri://localhost'):
+                self.assertEqual(of(value), '', value)
+
+        def fails(*_):
+            raise OSError('no answer')
+        self.assertEqual(focus.page_address(SimpleNamespace(CreateAndCondition=fails, CreatePropertyCondition=fails),
+                                            Element('')), matching.UNREADABLE_PAGE, 'it would not say')
+
+    def test_a_part_of_a_page_that_calls_itself_a_document(self):
+        def document(value, name='', parent=None):
+            pattern = SimpleNamespace(QueryInterface=lambda _: SimpleNamespace(CurrentValue=value))
+            return SimpleNamespace(CurrentControlType=focus.UIA_DOCUMENT, CurrentFrameworkId='Chrome',
+                                   CurrentProcessId=1, CurrentAutomationId=name, parent=parent,
+                                   GetCurrentPattern=lambda _: pattern)
+        walker = SimpleNamespace(GetParentElement=lambda element: element.parent)
+        automation = SimpleNamespace(CreateAndCondition=lambda *a: None, CreatePropertyCondition=lambda *a: None,
+                                     CreateTreeWalker=lambda _: walker)
+        gen = SimpleNamespace(UIAutomationClient=SimpleNamespace(IUIAutomationValuePattern=None))
+        with mock.patch.dict(sys.modules, {'comtypes': SimpleNamespace(gen=gen), 'comtypes.gen': gen}):
+            def of(page):
+                box = SimpleNamespace(CurrentControlType=focus.filling.UIA_EDIT, CurrentProcessId=1, parent=page)
+                return focus.page_address(automation, box)
+            page = document('https://example.org/', 'RootWebArea')
+            self.assertEqual(of(document('', parent=document('', parent=page))), 'https://example.org/')
+            self.assertEqual(of(document('Terms: read them', parent=page)), 'https://example.org/')
+            self.assertEqual(of(document('', 'RootWebArea', parent=page)), matching.UNREADABLE_PAGE,
+                             "a frame's own page is not passed over")
+            self.assertEqual(of(document('')), matching.UNREADABLE_PAGE)
+            self.assertEqual(of(None), '', 'on no page')
+
+    def test_an_unreadable_page_is_noted_after_a_second_look(self):
+        browser = WindowInfo(1, 'x', 'Chrome_WidgetWin_1', 10, r'C:\x\chrome.exe')
+        for answers, kept in ((['', 'https://example.org/'], 'https://example.org/'),
+                              ([matching.UNREADABLE_PAGE, 'https://example.org/'], 'https://example.org/'),
+                              ([matching.UNREADABLE_PAGE, ''], matching.UNREADABLE_PAGE),
+                              ([matching.UNREADABLE_PAGE] * 2, matching.UNREADABLE_PAGE)):
+            with mock.patch.object(focus, 'page_address', side_effect=answers) as asked, \
+                    mock.patch.object(focus.FieldWatcher, '_hold', return_value=None):
+                self.assertEqual(focus.FieldWatcher._held_address(None, browser, (1, object()))[1], kept)
+                self.assertEqual(asked.call_count, 2)
+
+    def test_a_box_that_could_not_be_noted_in_a_chromium_window(self):
+        chromium = WindowInfo(1, 'x', 'Chrome_WidgetWin_1', 10, r'C:\x\app.exe')
+        native = WindowInfo(2, 'x', 'X', 20, r'C:\x\other.exe')
+
+        def noted(window_, answer, failed=''):  # what page() says once hold() hears this
+            watcher = SimpleNamespace(_held_page=None, current=lambda _: None, failed=failed,
+                                      _request=lambda kind, w, then, **_: then(answer))
+            focus.FieldWatcher.hold(watcher, window_, lambda: None)
+            return focus.FieldWatcher.page(watcher, window_)
+
+        self.assertEqual(noted(chromium, None), matching.UNREADABLE_PAGE, 'timed out')
+        self.assertEqual(noted(native, None), matching.UNREADABLE_PAGE, 'timed out')
+        self.assertEqual(noted(chromium, None, failed='no COM'), matching.UNREADABLE_PAGE)
+        self.assertEqual(noted(native, None, failed='no COM'), '', 'or native programs would always ask')
+        self.assertEqual(noted(chromium, (1, '')), '', 'noted: on no page')
+
+        def fails(*_):
+            raise OSError('no answer')
+        broken = SimpleNamespace(CreateAndCondition=fails, CreatePropertyCondition=fails, GetFocusedElement=fails)
+        nothing = SimpleNamespace(GetFocusedElement=lambda: None)
+        with mock.patch.object(focus.time, 'sleep'):
+            for window_ in (chromium, native):
+                for held in ((1, object()), focus.FieldWatcher._hold(broken, window_)):
+                    box, address = focus.FieldWatcher._held_address(broken, window_, held)
+                    self.assertEqual(address, matching.UNREADABLE_PAGE)
+                self.assertEqual(focus.FieldWatcher._held_address(nothing, window_, None), (None, ''))
+
+    def test_typed_only_where_the_page_is_still_the_same(self):
+        here = WindowInfo(1, 'x', 'X', 10, r'C:\x\app.exe')
+        box = object()
+        automation = SimpleNamespace(GetFocusedElement=lambda: box, CompareElements=lambda a, b: a is b)
+        give = focus.FieldWatcher._give
+        with mock.patch.object(focus, 'page_address', return_value='https://other.example.net/'):
+            self.assertIsNone(give(automation, here, (1, box), 'https://example.org/'))
+            self.assertIsNone(give(automation, here, (1, box), ''), 'chosen off any page')
+            self.assertTrue(give(automation, here, (1, box)), 'nothing to compare with')
+        with mock.patch.object(focus, 'page_address', return_value='https://www.example.org/2'):
+            self.assertTrue(give(automation, here, (1, box), 'https://example.org/'))
+        self.assertIsNone(give(automation, here, None, 'https://example.org/'), 'a website, and no box to see')
+        for expected in ('', matching.UNREADABLE_PAGE, 'http://localhost/'):
+            self.assertTrue(give(automation, here, None, expected), expected)
+
+    def test_the_same_page(self):
+        for now, then, same in (
+                ('https://a.example.org/x', 'https://example.org/', True), ('', 'https://example.org/', False),
+                ('https://example.org/', '', False), ('', '', True), ('http://localhost:3/', '', True),
+                (matching.UNREADABLE_PAGE, '', False), ('', matching.UNREADABLE_PAGE, False),
+                (matching.UNREADABLE_PAGE, matching.UNREADABLE_PAGE, True),
+                ('http://192.168.1.2/b', 'http://192.168.1.2/a', True),
+                ('http://192.168.1.3/', 'http://192.168.1.2/', False)):
+            self.assertEqual(matching.same_page(now, then), same, (now, then))
 
     def test_keyboard_handed_back_only_to_the_same_box(self):
         class Automation:                       # UI Automation, as far as handing back goes

@@ -6,10 +6,14 @@ step across the suite's apps - plus the one Keytap adds below.
 
 from __future__ import annotations
 
+import html
 from dataclasses import dataclass
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
+from PySide6.QtGui import Qt as GuiQt
+from PySide6.QtWidgets import QMessageBox
 
 from . import suitetheme
 from .suitetheme import *  # noqa: F401,F403 - the suite's look, used as theme.<name>
@@ -39,3 +43,35 @@ def colors() -> Colors:
 
 
 _kept: dict = {}
+
+
+class Label(suitetheme.Label):
+    """The suite's label, showing its text as it is: names, addresses and errors come from
+    outside Keytap and are never read as markup. rich=True for a label of Keytap's own markup,
+    with anything from outside escaped."""
+
+    def __init__(self, text: str = '', parent=None, *, rich: bool = False):
+        super().__init__(parent)
+        self.setTextFormat(Qt.RichText if rich else Qt.PlainText)
+        if text:
+            self.setText(text)
+
+    def setTextFormat(self, format) -> None:
+        super().setTextFormat(format)
+        self._fit_rich()
+
+
+def plain_tip(text: str) -> str:
+    """A tooltip that shows text as it is. Qt guesses a tooltip's format, so one that looks
+    like markup is escaped."""
+    if not GuiQt.mightBeRichText(text):
+        return text
+    return f'<p style="white-space: pre-wrap">{html.escape(text)}</p>'
+
+
+def message_box(icon, text: str, buttons=QMessageBox.Ok, parent=None) -> QMessageBox:
+    """A message box of Keytap's whose words are shown as they are."""
+    box = QMessageBox(icon, 'Keytap', '', buttons, parent)
+    box.setTextFormat(Qt.PlainText)
+    box.setText(text)
+    return box

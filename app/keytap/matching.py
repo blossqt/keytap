@@ -25,7 +25,17 @@ program, which can show any website at all.
 
 The last two are only ever suggestions - typing a password into the wrong
 window can send it somewhere it should never go, so Keytap types straight
-away only for the first three.
+away only for the first three. Where a web page is involved, a program or a
+window title is not enough for that either:
+- on a page of a known website, a login tied only by an app:// or title://
+  address is a suggestion, unless it is also saved for the page, or
+  remembered for the page's website;
+- in a browser whose page's website is not known, and in any program on a box
+  whose page would not give its address, nothing is typed without asking.
+
+A website is what the Public Suffix List (public_suffix_list.dat, beside this
+file) says one owner registers: two people's pages on a shared host, such as
+github.io, are two websites.
 """
 
 from __future__ import annotations
@@ -33,13 +43,21 @@ from __future__ import annotations
 import fnmatch
 import ipaddress
 import re
+import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from urllib.parse import urlparse
 
 JUST, LINKED, URI, PAGE, SITE, HINT = 'just', 'linked', 'uri', 'page', 'site', 'hint'
 _ORDER = {JUST: 0, LINKED: 1, URI: 2, PAGE: 3, SITE: 4, HINT: 5}
+_HELD_BACK = 3.5        # where a tie that is only a suggestion here is listed: before the other suggestions
+
+# What focus.page_address answers for a box that is on a web page whose address it could not
+# read. Not an address, so it names no website; never shown.
+UNREADABLE_PAGE = 'unreadable:'
+
+PSL_FILE = Path(__file__).with_name('public_suffix_list.dat')
 
 # Bitwarden's match detection, set per address on a login. None is the default:
 # the base domain, which is also what Bitwarden's apps use unless told otherwise.
@@ -71,7 +89,13 @@ _SAME_SITES = tuple(frozenset(group) for group in (
 BROWSERS = {
     'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'opera_gx.exe',
     'vivaldi.exe', 'arc.exe', 'iexplore.exe', 'librewolf.exe', 'waterfox.exe', 'zen.exe',
+    'floorp.exe', 'mullvadbrowser.exe', 'palemoon.exe', 'basilisk.exe', 'seamonkey.exe', 'chromium.exe',
+    'thorium.exe', 'duckduckgo.exe', 'sidekick.exe', 'whale.exe', 'browser.exe',     # browser.exe: Yandex's
 }
+# Firefox and its kin share a window class, whatever their file is called. So do these mail
+# programs, which are no browsers.
+_MOZILLA_CLASS = 'MozillaWindowClass'
+_MOZILLA_MAIL = {'thunderbird.exe', 'betterbird.exe'}
 
 # Programs that show many different things, so the program alone says nothing
 # about which login is wanted: browsers, terminals, remote desktops, runtimes.
@@ -122,6 +146,45 @@ def page_site(page: str) -> str:
     except ValueError:
         pass                        # a name, not an address
     return site_of(page)
+
+
+def _web_host(page: str) -> str:
+    """The host of an http(s) address, or '' for anything else."""
+    if not page.lower().startswith(('http://', 'https://')):
+        return ''
+    try:
+        return (urlparse(page).hostname or '').strip('.')
+    except ValueError:
+        return ''
+
+
+def unsure_place(window, page: str = '') -> bool:
+    """Whether nothing may be typed here without asking, or remembered from here: a browser
+    whose page's website is not known, a box on a page that would not give its address, or on
+    a web page of no website (a private address, say) other than one this PC serves itself."""
+    if page_site(page):
+        return False
+    if window.exe in BROWSERS or page == UNREADABLE_PAGE or \
+            window.class_name == _MOZILLA_CLASS and window.exe not in _MOZILLA_MAIL:
+        return True
+    host = _web_host(page)
+    if not host or host in _OWN_HOSTS or host.endswith('.localhost'):
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
+
+
+def same_page(page: str, expected: str) -> bool:
+    """Whether a box's page is still the one a login was chosen for: the same website, or, with
+    none, the same kind of place (unreadable, or not) and no other web host."""
+    site = page_site(expected)
+    if site:
+        return page_site(page) == site
+    if page_site(page) or (page == UNREADABLE_PAGE) != (expected == UNREADABLE_PAGE):
+        return False
+    return not (_web_host(page) and _web_host(expected)) or _web_host(page) == _web_host(expected)
 
 
 def link_key(window, page: str = '') -> str:
@@ -199,17 +262,80 @@ def _wordy(char: str) -> bool:
     return char.isalnum() or char == '_'            # what \w matches
 
 
+def _ascii_label(label: str) -> str:
+    """One part of a host's name as the list's rules are compared: lower case, punycode."""
+    label = label.lower()
+    if label.isascii():
+        return label
+    return 'xn--' + unicodedata.normalize('NFC', label).encode('punycode').decode('ascii')
+
+
+@lru_cache(maxsize=1)
+def _suffix_rules() -> tuple[frozenset, frozenset, frozenset] | None:
+    """The Public Suffix List's rules - plain, wildcard (what follows the '*.') and exception -
+    read once. None if the list is missing or cut short."""
+    try:
+        text = PSL_FILE.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return None
+    if '===END PRIVATE DOMAINS===' not in text:
+        return None
+    plain, wild, but = set(), set(), set()
+    for line in text.splitlines():
+        words = line.split()
+        if not words or words[0].startswith('//'):
+            continue
+        rule, into = words[0], plain
+        if rule.startswith('!'):
+            rule, into = rule[1:], but
+        elif rule.startswith('*.'):
+            rule, into = rule[2:], wild
+        into.add('.'.join(map(_ascii_label, rule.split('.'))))
+    return (frozenset(plain), frozenset(wild), frozenset(but)) if plain else None
+
+
+def _suffix_labels(host: str) -> int | None:
+    """How many of a host name's labels are its public suffix. None without the list, or for a
+    name with an empty label."""
+    rules = _suffix_rules()
+    labels = host.split('.')
+    if rules is None or not all(labels):
+        return None
+    plain, wild, but = rules
+    names = [_ascii_label(label) for label in labels]
+    for start in range(len(names)):             # the longest rule first
+        name = '.'.join(names[start:])
+        if name in but:
+            return len(names) - start - 1
+        if name in plain or start + 1 < len(names) and '.'.join(names[start + 1:]) in wild:
+            return len(names) - start
+    return 1                                    # the list's default rule, '*'
+
+
+def _registered(host: str) -> str:
+    """The part of a host's name its owner registered: its public suffix and one label more. A
+    host that is itself a public suffix is its own, and so is every host without the list."""
+    suffix = _suffix_labels(host)
+    return host if suffix is None else '.'.join(host.split('.')[-(suffix + 1):])
+
+
 @lru_cache(maxsize=8192)
 def _site_name(uri: str) -> str:
-    """'github' for https://github.com/login - the part of a website's name people see."""
+    """'github' for https://github.com/login - the part of a website's name people see: the
+    label its owner registered, never a shared host's. '' for none."""
     try:
-        host = urlparse(uri if '://' in uri else f'https://{uri}').hostname or ''
+        host = (urlparse(uri if '://' in uri else f'https://{uri}').hostname or '').strip('.')
     except ValueError:
         return ''
-    labels = [label for label in host.split('.') if label and label not in _COMMON_HOST_LABELS]
-    if not labels or host.replace('.', '').isdigit():
+    if host.replace('.', '').isdigit():
         return ''
-    return labels[-1] if len(labels) == 1 else labels[-2] if len(labels[-1]) <= 3 else labels[-1]
+    labels = host.split('.')
+    if len(labels) > 1:
+        suffix = _suffix_labels(host)
+        if suffix is None or len(labels) <= suffix:     # no list, or a public suffix itself
+            return ''
+    name = labels[-(suffix + 1)] if len(labels) > 1 else host
+    return '' if name in _COMMON_HOST_LABELS else name
 
 
 @lru_cache(maxsize=8192)
@@ -224,17 +350,16 @@ def site_of(uri: str) -> str:
     if '://' not in lower and ('.' not in lower or lower.endswith('.exe')):
         return ''
     try:
-        host = (urlparse(text if '://' in text else f'https://{text}').hostname or '').strip('.')
+        host = (urlparse(text if '://' in text else f'https://{text}').hostname or '').strip('.').lower()
     except ValueError:
         return ''
+    if ':' in host:                     # an IPv6 address: its own website
+        return host
     if '.' not in host:
         return ''
     if host.replace('.', '').isdigit():
         return host
-    labels = host.split('.')
-    # example.co.uk, example.com.au: the country's own second level counts as the ending.
-    keep = 3 if len(labels) >= 3 and len(labels[-1]) == 2 and len(labels[-2]) <= 3 else 2
-    return '.'.join(labels[-keep:])
+    return _registered(host)
 
 
 @lru_cache(maxsize=4096)
@@ -350,8 +475,10 @@ def _hinted(login, title: str, stem: str) -> bool:
 def find(window, logins, links: dict[str, str], page: str = '', just: str = '') -> list[Match]:
     """The logins that go with this window - or with the web page in it, for a box on one -
     strongest first. just: a login typed a moment ago into the step before (the username page
-    of a sign-in that asks for the password next), which goes first."""
+    of a sign-in that asks for the password next), which goes first. A login tied in a way
+    that is not enough here to type it without asking is listed as a hint."""
     site = page_site(page)
+    unsure = unsure_place(window, page)
     page = page if site else ''               # a page the program serves itself: go by the program
     on_page = _also(site) if site else set()
     linked_id = links.get(link_key(window, page))
@@ -363,29 +490,42 @@ def find(window, logins, links: dict[str, str], page: str = '', just: str = '') 
             linked_id = earlier
     # Tied to a website: every login for it (by the names it also goes by, too).
     linked_sites = _also(linked_id[len(SITE_LINK):]) if linked_id and linked_id.startswith(SITE_LINK) else set()
+    chosen_here = links.get(link_key(window, page)) if on_page else None     # for this page's website
     strength = {}
+    held_back = set()           # tied, but only suggested here
     for login in logins:
+        for_page = bool(on_page) and any(address_matches(uri, kind, page, on_page) for uri, kind in _rules(login))
+        linked = linked_id and login.id == linked_id or linked_sites and _sites(login) & linked_sites
         if just and login.id == just:
-            strength[login.id] = JUST
-        elif linked_id and login.id == linked_id or linked_sites and _sites(login) & linked_sites:
-            strength[login.id] = LINKED
+            tie = JUST
+        elif linked and (not on_page or for_page or login.id == chosen_here):
+            tie = LINKED
+        elif for_page:
+            tie = PAGE
         elif any(uri_matches(uri, window) for uri, _ in _rules(login)):
-            strength[login.id] = URI
-        elif on_page and any(address_matches(uri, kind, page, on_page) for uri, kind in _rules(login)):
-            strength[login.id] = PAGE
+            tie = URI
+        else:
+            continue
+        if unsure or on_page and tie == URI:        # a program or title alone says nothing about a page
+            held_back.add(login.id)
+        else:
+            strength[login.id] = tie
     # Other accounts on the websites of the logins tied to this program.
-    sites = set().union(*(_sites(login) for login in logins if login.id in strength))
+    sites = set().union(*(_sites(login) for login in logins if login.id in strength or login.id in held_back))
     hints = _hints(window, page)
     found = []
     for login in logins:
         if login.id not in strength:
-            if sites and _sites(login) & sites:
+            if login.id in held_back:
+                strength[login.id] = HINT
+            elif sites and _sites(login) & sites:
                 strength[login.id] = SITE
             elif hints(login):
                 strength[login.id] = HINT
         if login.id in strength:
             found.append(Match(login, strength[login.id]))
-    found.sort(key=lambda m: (_ORDER[m.strength], not m.login.favorite, m.login.name.lower()))
+    found.sort(key=lambda m: (_HELD_BACK if m.login.id in held_back else _ORDER[m.strength],
+                              not m.login.favorite, m.login.name.lower()))
     return found
 
 
