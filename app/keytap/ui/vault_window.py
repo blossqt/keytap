@@ -1084,7 +1084,7 @@ class VaultWindow(QWidget):
         theme.frost(self)
         # Kikuzakura up close in the middle, under everything: it sways while the window is the one in use
         # (suitebloom.py). Drawn dark enough for the words over it, so it isn't dimmed under them.
-        self.blossom = Blossom(self, theme.BLOSSOM, corner=(None, 1), strength=(0.95, 0.62), dims=False)
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 1), strength=(0.95, 0.62), dims=False)
         self.resize(1040, 680)
         self.setMinimumSize(760, 500)
         theme.restyle(self, self._style)

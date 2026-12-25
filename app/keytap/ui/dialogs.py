@@ -182,7 +182,7 @@ class SettingsDialog(QDialog):
     def __init__(self, controller, parent=None):
         super().__init__(parent)
         theme.frost(self)
-        self.blossom = Blossom(self, theme.BLOSSOM, corner=(None, 1), strength=(0.95, 0.62))
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 1), strength=(0.95, 0.62))
         self.controller = controller
         self.settings = controller.settings
         self.setWindowTitle('Keytap settings')
