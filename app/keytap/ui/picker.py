@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QLabel, QLineEdit, QListWidget, QListW
 from ..matching import HINT, JUST, LINKED, PAGE, SITE, URI, main_site, saved_for, search_site, site_word
 from . import icons, theme
 from .card import Card
+from .suitebloom import Blossom
 
 ROW_HEIGHT = 46
 VISIBLE_ROWS = 7
@@ -158,6 +159,9 @@ class Picker(Card):
         for action, _, keys in ACTIONS:
             if action and keys != 'Return':
                 QShortcut(QKeySequence(keys), self, activated=lambda a=action: self._choose(a))
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 1), strength=(0.95, 0.62), bed=False,
+                               under=(0.6, 0.36))
+        self._suite_read = theme.FLOWER_READ        # its glass, a little thicker for it
         self.list.currentItemChanged.connect(lambda *_: self._show_site())
         self._refill()
         self._show_site()

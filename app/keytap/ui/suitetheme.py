@@ -72,7 +72,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplicat
                                QGraphicsOpacityEffect, QLineEdit, QMainWindow, QMenuBar, QProgressBar, QProxyStyle,
                                QPushButton, QStackedWidget, QStatusBar, QStyle, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
-__all__ = ['ACCENT', 'ACCENT_HOVER', 'ON_ACCENT', 'ROSE', 'SuiteStyle', 'install', 'Colors', 'is_dark', 'mode_of', 'in_mode', 'veil',
+__all__ = ['ACCENT', 'ACCENT_HOVER', 'ON_ACCENT', 'ROSE', 'SuiteStyle', 'install', 'Colors', 'is_dark', 'mode_of', 'in_mode', 'FLOWER_READ', 'veil',
            'colors', 'ink', 'Words', 'words', 'draw_words', 'colors_at', 'font', 'serif', 'paint_shadow', 'card_style', 'panel_css', 'panel_fill', 'GLASS_RADIUS',
            'glass_on', 'frost', 'paint_glass', 'css', 'fade_in', 'LOOKS', 'look',
            'glass_clear', 'CLEAR_DEFAULT', 'CLEAR_FORMER_MOST',
@@ -3322,6 +3322,7 @@ def _frost_tint(window: QWidget) -> int:
         return _clear_scaled(64 if is_dark() else 56)
     tone = getattr(window, '_suite_tone', None) or (0.5, 0.05)
     mean, busy = tone[0], tone[1]
+    read = getattr(window, '_suite_read', DIM_READ)
     low, high = (tone[2], tone[3]) if len(tone) > 3 else (mean, mean)
     # Enough tint to bring the darker part behind up to READ_LIGHT under dark text (the brighter part
     # down to READ_DARK under light text), whatever transparency is chosen. The old lift went by the
@@ -3329,25 +3330,25 @@ def _frost_tint(window: QWidget) -> int:
     # full transparency, dark words sat on a 24% veil over the dark half (Keytap's picker, 2026-11-23).
     if is_dark():
         need = 255 * (1 - READ_DARK / high) if high > READ_DARK else 0.0
-        return max(_clear_scaled(64, max(150 * max(0.0, mean - 0.4), need) + 400 * busy, 170), _least_tint(low, high))
+        return max(_clear_scaled(64, max(150 * max(0.0, mean - 0.4), need) + 400 * busy, 170), _least_tint(low, high, read))
     need = 255 * (READ_LIGHT - low) / (1 - low) if low < READ_LIGHT else 0.0
-    return max(_clear_scaled(56, max(130 * max(0.0, 0.6 - mean), need) + 400 * busy, 160), _least_tint(low, high))
+    return max(_clear_scaled(56, max(130 * max(0.0, 0.6 - mean), need) + 400 * busy, 160), _least_tint(low, high, read))
 
 
-def _least_tint(low: float, high: float) -> int:
+def _least_tint(low: float, high: float, read: float) -> int:
     """The least tint the window's dimmest words (colors().dim) can be read over, from the darkest
-    (low) to the brightest (high) of what is behind it: never thinned, however clear the glass.
+    (low) to the brightest (high) of what is behind it, at a contrast of read: never thinned, however clear the glass.
     Thinned to half at full transparency, a light card over a dark sign-in page came out a middling
     grey its dim lines could not be seen on (Keytap's picker, 2026-12-25)."""
     dark = is_dark()
     c = _colors(dark, True)
     dim = _relative(c.dim)
     if dark:
-        limit = _shown((dim + 0.05) / DIM_READ - 0.05)
+        limit = _shown((dim + 0.05) / read - 0.05)
         chip = c.chip.alphaF()                   # what lies in a box, on its paler ground, too
         limit, worst = (limit - chip) / (1 - chip), high
     else:
-        limit, worst = _shown((dim + 0.05) * DIM_READ - 0.05), low
+        limit, worst = _shown((dim + 0.05) * read - 0.05), low
     if (worst <= limit) if dark else (worst >= limit):
         return 0
     fill = walled(QColor(0, 0, 0) if dark else QColor(255, 255, 255))
@@ -3405,6 +3406,7 @@ class Words:
 LIGHT_WORDS, DARK_WORDS = QColor('#f4f4f7'), QColor('#16161b')
 WORDS_READ = 4.5          # the contrast words keep with what is behind them, as WCAG asks of text
 DIM_READ = 3.6            # and a dim line under them, still easy to read but plainly the lesser
+FLOWER_READ = 4.6         # ...on the bare glass of a pop-up with a flower on it, which takes some of that away (window._suite_read)
 _WORDS_LEAN = 1.15        # the mode's own colour stays unless the other reads this much better
 
 
