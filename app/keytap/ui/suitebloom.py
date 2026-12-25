@@ -141,15 +141,15 @@ class _Bed(QWidget):
 class Blossom(QObject):
     """corner: which corner of the window it grows from, 0 or 1 across and down; nudge: px from there
     (the drawing's own empty margins count); strength: its opacity in a dark window and in a light
-    one; dims: under words. A drawing with a middle lies in the window's middle instead, and corner says
+    one; dims: under words, to that much of it (under: in a dark window, a light one). A drawing with a middle lies in the window's middle instead, and corner says
     which edges its branch has to reach (None: neither). focused: False for a window that never takes
     the focus (Hanami's edge panel): it moves whenever that is shown."""
 
     def __init__(self, window: QWidget, file: str, corner=(1, 1), nudge=(0, 0), strength=(0.95, 0.8),
-                 dims: bool = True, bed: bool = True, focused: bool = True):
+                 dims: bool = True, bed: bool = True, focused: bool = True, under: tuple = _DIM):
         super().__init__(window)
         self._window, self._corner, self._nudge, self._strength = window, corner, nudge, strength
-        self._dims, self._focused = dims, focused
+        self._dims, self._focused, self._under = dims, focused, under
         self.drawings = _Drawings(file)
         self.clip, self.at = 'loop', 0
         self._picture: QPixmap | None = None    # the frame shown, dimmed under the words
@@ -344,7 +344,7 @@ class Blossom(QObject):
             painter = QPainter(image)
             painter.setCompositionMode(QPainter.CompositionMode_Source)
             for box in under:
-                painter.fillRect(box, QColor(255, 255, 255, round(255 * _DIM[dark])))
+                painter.fillRect(box, QColor(255, 255, 255, round(255 * self._under[dark])))
             painter.end()
             self._mask = image
         return self._mask
@@ -423,6 +423,10 @@ class Blossom(QObject):
         painter.drawImage(QRectF(0, 0, shade.width() * _SOFT * ratio, shade.height() * _SOFT * ratio), shade)
 
     def paint(self, painter: QPainter, region: QRegion) -> None:
+        with theme.mode_of(self._window):       # a pop-up may be dark where Windows is light
+            self._paint(painter, region)
+
+    def _paint(self, painter: QPainter, region: QRegion) -> None:
         place = self.rect()
         if not region.intersects(place):
             return

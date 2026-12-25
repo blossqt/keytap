@@ -158,5 +158,28 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(list(Path(theme.__file__).parent.glob('*.jpg')), [])
 
 
+class PickerBlossomTest(unittest.TestCase):
+    def test_the_login_window_has_it_under_its_words(self):
+        from types import SimpleNamespace
+
+        from keytap.matching import URI
+        from keytap.ui.picker import Picker
+        picker = Picker(LOGINS, [SimpleNamespace(login=LOGINS[0], strength=URI)], 'example.com')
+        self.addCleanup(picker.close)
+        picker.changeEvent = lambda event: None         # not closed for want of the focus
+        picker.show()
+        run(150)
+        blossom = picker.blossom
+        blossom._find_words()
+        self.assertTrue(blossom._words, 'dimmed where its words are')
+        with_it = picker.grab().toImage()
+        picker.blossom = None
+        without = picker.grab().toImage()
+        self.assertNotEqual(with_it, without)
+        ratio = with_it.devicePixelRatio()
+        corner = with_it.pixelColor(round(ratio), round(ratio))
+        self.assertEqual(corner, without.pixelColor(round(ratio), round(ratio)), 'nothing outside the rounded card')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

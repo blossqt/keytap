@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QGuiApplication, QPainter
+from PySide6.QtGui import QGuiApplication, QPainter, QPainterPath
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .. import win32
@@ -86,7 +86,7 @@ class Card(QWidget):
                          | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        theme.frost(self)
+        theme.frost(self, own_mode=True)       # light or dark by what is behind it
         self.setWindowIcon(icons.app_icon())
         self.setFixedWidth(width + 2 * SHADOW)
         theme.restyle(self, theme.card_style)
@@ -94,6 +94,7 @@ class Card(QWidget):
         self.body.setContentsMargins(SHADOW + PAD, SHADOW + PAD, SHADOW + PAD, SHADOW + PAD)
         self.body.setSpacing(16)
         self._drag: QPoint | None = None
+        self.blossom = None                         # a flower behind its contents (the picker's)
 
     def header(self, title: str, detail: str = '') -> QLabel:
         row = QHBoxLayout()
@@ -145,12 +146,14 @@ class Card(QWidget):
 
     # ------------------------------------------------------------------ painting and moving
 
+    @theme.in_mode
     def paintEvent(self, event):
         c = theme.colors()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         if theme.glass_on():
             theme.paint_glass(painter, self.rect())
+            self._paint_blossom(painter, event, QRectF(self.rect()), theme.GLASS_RADIUS)
             painter.end()
             return
         card = QRectF(self.rect()).adjusted(SHADOW, SHADOW, -SHADOW, -SHADOW)
@@ -158,7 +161,16 @@ class Card(QWidget):
         painter.setPen(c.border)
         painter.setBrush(c.card)
         painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), RADIUS, RADIUS)
+        self._paint_blossom(painter, event, card, RADIUS)
         painter.end()
+
+    def _paint_blossom(self, painter: QPainter, event, card: QRectF, radius: float) -> None:
+        if self.blossom is None:
+            return
+        shape = QPainterPath()
+        shape.addRoundedRect(card.adjusted(1, 1, -1, -1), radius - 1, radius - 1)
+        painter.setClipPath(shape, Qt.IntersectClip)
+        self.blossom.paint(painter, event.region())
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:

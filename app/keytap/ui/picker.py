@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QLabel, QLineEdit, QListWidget, QListW
 from ..matching import HINT, JUST, LINKED, PAGE, SITE, URI, main_site, saved_for, search_site, site_word
 from . import icons, theme
 from .card import Card
+from .suitebloom import Blossom
 
 ROW_HEIGHT = 46
 VISIBLE_ROWS = 7
@@ -35,6 +36,10 @@ class _Delegate(QStyledItemDelegate):
         return QSize(0, ROW_HEIGHT)          # as wide as the list is now (vault_window._ItemDelegate)
 
     def paint(self, painter, option, index):
+        with theme.mode_of(option.widget):
+            self._paint(painter, option, index)
+
+    def _paint(self, painter, option, index):
         login, strength = index.data(Qt.UserRole)
         c = theme.colors()
         selected = bool(option.state & QStyle.State_Selected)
@@ -144,7 +149,7 @@ class Picker(Card):
         hint.setWordWrap(True)
         self.body.addWidget(hint)
         self.new_button = QPushButton(f'New login for {target_label}  (Ctrl+N)' if target_label else 'New login  (Ctrl+N)')
-        self.new_button.setIcon(QIcon(icons.glyph('plus', theme.colors().text, 16, 1.8)))
+        self.mode_changed()
         self.new_button.setFocusPolicy(Qt.NoFocus)
         self.new_button.setCursor(Qt.PointingHandCursor)
         self.new_button.clicked.connect(self._new)
@@ -154,9 +159,17 @@ class Picker(Card):
         for action, _, keys in ACTIONS:
             if action and keys != 'Return':
                 QShortcut(QKeySequence(keys), self, activated=lambda a=action: self._choose(a))
+        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 1), strength=(0.95, 0.62), bed=False,
+                               under=(0.6, 0.36))
+        self._suite_read = theme.FLOWER_READ        # its glass, a little thicker for it
         self.list.currentItemChanged.connect(lambda *_: self._show_site())
         self._refill()
         self._show_site()
+
+    def mode_changed(self) -> None:
+        """The card went light or dark (theme.frost's own_mode): its icon is coloured to match."""
+        with theme.mode_of(self):
+            self.new_button.setIcon(QIcon(icons.glyph('plus', theme.colors().text, 16, 1.8)))
 
     # ------------------------------------------------------------------ the list
 
