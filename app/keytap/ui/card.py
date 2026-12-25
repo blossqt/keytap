@@ -86,7 +86,7 @@ class Card(QWidget):
                          | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        theme.frost(self)
+        theme.frost(self, own_mode=True)       # light or dark by what is behind it
         self.setWindowIcon(icons.app_icon())
         self.setFixedWidth(width + 2 * SHADOW)
         theme.restyle(self, theme.card_style)
@@ -145,6 +145,7 @@ class Card(QWidget):
 
     # ------------------------------------------------------------------ painting and moving
 
+    @theme.in_mode
     def paintEvent(self, event):
         c = theme.colors()
         painter = QPainter(self)

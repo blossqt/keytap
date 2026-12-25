@@ -57,8 +57,10 @@ import sys
 import threading
 import time
 import weakref
+from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass, replace
+from functools import wraps
 
 from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, QPoint, QPointF, QPropertyAnimation,
                             QRect, QRectF, QSize, QSizeF, Qt, QSequentialAnimationGroup, QTimer, QVariantAnimation, Signal)
@@ -70,7 +72,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplicat
                                QGraphicsOpacityEffect, QLineEdit, QMainWindow, QMenuBar, QProgressBar, QProxyStyle,
                                QPushButton, QStackedWidget, QStatusBar, QStyle, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
-__all__ = ['ACCENT', 'ACCENT_HOVER', 'ON_ACCENT', 'ROSE', 'SuiteStyle', 'install', 'Colors', 'is_dark', 'veil',
+__all__ = ['ACCENT', 'ACCENT_HOVER', 'ON_ACCENT', 'ROSE', 'SuiteStyle', 'install', 'Colors', 'is_dark', 'mode_of', 'in_mode', 'veil',
            'colors', 'ink', 'Words', 'words', 'draw_words', 'colors_at', 'font', 'serif', 'paint_shadow', 'card_style', 'panel_css', 'panel_fill', 'GLASS_RADIUS',
            'glass_on', 'frost', 'paint_glass', 'css', 'fade_in', 'LOOKS', 'look',
            'glass_clear', 'CLEAR_DEFAULT', 'CLEAR_FORMER_MOST',
@@ -218,10 +220,11 @@ class SuiteStyle(QProxyStyle):
         painter.setRenderHint(QPainter.Antialiasing)
         if not state & QStyle.State_Enabled:
             painter.setOpacity(0.45)
-        if _switches(widget):
-            self._pill_switch(option, painter, float(step))
-        else:
-            self._box(option, painter, float(step), partly)
+        with mode_of(widget):
+            if _switches(widget):
+                self._pill_switch(option, painter, float(step))
+            else:
+                self._box(option, painter, float(step), partly)
         painter.restore()
 
     def _pill_switch(self, option, painter, step):
@@ -543,8 +546,82 @@ class Colors:
 
 
 def is_dark() -> bool:
+    """Whether things are drawn dark: as Windows is, or inside mode_of() as that window is."""
+    return _system_dark() if _mode_now is None else _mode_now
+
+
+def _system_dark() -> bool:
     app = QGuiApplication.instance()
     return app is not None and app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+
+
+_mode_now: bool | None = None       # the mode of the window being drawn or styled (mode_of)
+
+
+@contextmanager
+def mode_of(widget):
+    """Within it, is_dark(), and so colors() and the style sheets, are those of the widget's window: a
+    frost(own_mode=True) pop-up is light or dark by what is behind it, whatever Windows is in.
+    Paint such a window, and anything on it, inside this."""
+    global _mode_now
+    window = widget.window() if isinstance(widget, QWidget) else None
+    dark = getattr(window, '_suite_dark', None) if window is not None else None
+    before, _mode_now = _mode_now, _mode_now if dark is None else dark
+    try:
+        yield
+    finally:
+        _mode_now = before
+
+
+def in_mode(paint):
+    """A widget's paintEvent (or any method of its), run inside its own mode_of()."""
+    @wraps(paint)
+    def run(self, *args, **kwargs):
+        with mode_of(self):
+            return paint(self, *args, **kwargs)
+    return run
+
+
+_GO_DARK, _GO_LIGHT, _MODE_STAYS = 0.45, 0.55, 0.05   # how bright what is behind is, and the change that flips it back
+
+
+def _mode_over(mean: float, system: bool, now: bool | None) -> bool:
+    """Whether a pop-up over something this bright (0 to 1) is dark: Windows' own mode, unless what is
+    behind is plainly the other; and no flicker between them where it is near the line."""
+    line = _GO_LIGHT if system else _GO_DARK
+    if now is not None:
+        line += _MODE_STAYS if now else -_MODE_STAYS
+    return mean < line
+
+
+def _choose_mode(window: QWidget) -> None:
+    """Turn an own_mode window light or dark by its latest shot of what is behind it."""
+    tone = getattr(window, '_suite_tone', None)
+    if not window.property(_OWN_MODE) or tone is None:
+        return
+    now = getattr(window, '_suite_dark', None)
+    dark = _mode_over(tone[0], _system_dark(), now)
+    window._suite_dark = dark
+    if dark != (_system_dark() if now is None else now):
+        _remode(window)
+
+
+def _remode(window: QWidget) -> None:
+    """An own_mode window went light or dark: its style sheets are made again, and it is told
+    (mode_changed(), if it has one: for icons it had coloured)."""
+    for widget in list(_restyled):
+        try:
+            if widget.window() is window:
+                _restyle_now(widget)
+        except RuntimeError:                                # gone
+            _restyled.discard(widget)
+    changed = getattr(window, 'mode_changed', None)
+    if changed is not None:
+        with mode_of(window):
+            changed()
+    window.update()
+    for child in window.findChildren(QWidget):
+        child.update()
 
 
 def colors() -> Colors:
@@ -1374,7 +1451,7 @@ def card_style() -> str:
         (css(QColor(255, 255, 255, 150)), css(QColor(236, 236, 240, 90)))
     controls = f"""
         QLineEdit {{
-            color: {text}; background: {chip}; border: 1px solid {border};
+            color: {text}; placeholder-text-color: {dim}; background: {chip}; border: 1px solid {border};
             border-radius: 8px; padding: 7px 10px; selection-background-color: {ACCENT};
             selection-color: {ON_ACCENT};
         }}
@@ -1462,6 +1539,7 @@ _glass: bool | None = None
 _TICK = '_suite_tick'          # a check box's step through its animation, 0 to 1
 _FROSTED = '_suite_frosted'
 _OWN_WORDS = '_suite_own_words'      # frost(own_words=True): words(), not the tint, keep it readable
+_OWN_MODE = '_suite_own_mode'        # frost(own_mode=True): light or dark by what is behind it
 _KEPT_CLEAR = '_suite_kept_clear'    # frost(kept_clear=True): no window ever goes behind it
 
 
@@ -1890,7 +1968,12 @@ def restyle(widget: QWidget, make) -> None:
     animations or Windows' light or dark change."""
     widget._suite_restyle = make
     _restyled.add(widget)
-    widget.setStyleSheet(make())
+    _restyle_now(widget)
+
+
+def _restyle_now(widget: QWidget) -> None:
+    with mode_of(widget):
+        widget.setStyleSheet(widget._suite_restyle())
 
 
 def on_restyle(callback) -> None:
@@ -1902,9 +1985,14 @@ def on_restyle(callback) -> None:
 def _suite_changed() -> None:
     """The look, the animations or Windows' light or dark changed: style sheets are made again,
     check boxes become switches (or back), and glass windows take the new glass."""
+    for window in QApplication.topLevelWidgets():
+        if window.property(_OWN_MODE):
+            window._suite_dark = None
+            _choose_mode(window)
+            _remode(window)
     for widget in list(_restyled):
         try:
-            widget.setStyleSheet(widget._suite_restyle())
+            _restyle_now(widget)
         except RuntimeError:                                # gone
             _restyled.discard(widget)
     for callback in list(_callbacks):
@@ -1964,6 +2052,11 @@ def _accent(hwnd: int, state: int, color: int = 0) -> None:
 
 
 def _apply_glass(window: QWidget) -> None:
+    with mode_of(window):
+        _glass_as_it_is(window)
+
+
+def _glass_as_it_is(window: QWidget) -> None:
     hwnd = int(window.winId())
     _dwm(hwnd, _DWMWA_USE_IMMERSIVE_DARK_MODE, 1 if is_dark() else 0)
     if _frameless(window):
@@ -2041,7 +2134,7 @@ def _glass_palette(palette: QPalette) -> QPalette:
 
 
 def frost(window: QWidget, fade: bool = True, backdrop: str | None = None, own_words: bool = False,
-          kept_clear: bool = False) -> None:
+          kept_clear: bool = False, own_mode: bool = False) -> None:
     """Make a window glass, with the suite's animations - call before it is first shown. A
     frameless window then paints itself with paint_glass() and no shadow when glass_on(), and
     opens with an animation - unless not fade, for one that sees to its own opacity. A framed one
@@ -2051,11 +2144,14 @@ def frost(window: QWidget, fade: bool = True, backdrop: str | None = None, own_w
     a frameless window Windows keeps other windows from going under (Dockline's bar with auto-hide
     off, an app bar): what is behind it changes only when it moves, so its glass keeps what it
     last saw there rather than make it up from what is around it - the windows beside it, which
-    came out as streaks of them stretched across it (Dockline 0.5.47)."""
+    came out as streaks of them stretched across it (Dockline 0.5.47). own_mode: a frameless window
+    of ordinary widgets, or painted in colors(), that turns light or dark as a whole by what is
+    behind it; it paints itself, and what is on it, inside mode_of()."""
     window.installEventFilter(_frosting())
     window.setProperty(_FROSTED, True)
     window.setProperty(_OWN_WORDS, own_words)
     window.setProperty(_KEPT_CLEAR, kept_clear)
+    window.setProperty(_OWN_MODE, own_mode)
     window.setProperty('_suite_fade', fade)
     window._suite_backdrop = backdrop
     if glass_on():
@@ -2683,6 +2779,7 @@ def _took(window: QWidget, shot, at: QPoint, tone: tuple | None, clean: QImage |
         if old is not None and (_live(window) or framed) and not fresh:
             tone = tuple(0.6 * a + 0.4 * b for a, b in zip(old, tone))
         window._suite_tone = tone
+        _choose_mode(window)
     if not framed:
         window.update()                     # a framed one's veil doesn't show its shot
 
@@ -2968,7 +3065,7 @@ def _tone(shot, inner: QRectF) -> tuple[float, float, float, float]:
     return mean, busy, smooth[edge], smooth[-1 - edge]
 
 
-TONE_SPREAD = 0.08      # the darker and brighter parts behind a window: this share in from either end
+TONE_SPREAD = 0.03      # the darker and brighter parts behind a window: this share in from either end
 
 
 def _tone_around(shot: QPixmap, inside: QRectF) -> tuple[float, float, float, float]:
@@ -3232,9 +3329,36 @@ def _frost_tint(window: QWidget) -> int:
     # full transparency, dark words sat on a 24% veil over the dark half (Keytap's picker, 2026-11-23).
     if is_dark():
         need = 255 * (1 - READ_DARK / high) if high > READ_DARK else 0.0
-        return _clear_scaled(64, max(150 * max(0.0, mean - 0.4), need) + 400 * busy, 170)
+        return max(_clear_scaled(64, max(150 * max(0.0, mean - 0.4), need) + 400 * busy, 170), _least_tint(low, high))
     need = 255 * (READ_LIGHT - low) / (1 - low) if low < READ_LIGHT else 0.0
-    return _clear_scaled(56, max(130 * max(0.0, 0.6 - mean), need) + 400 * busy, 160)
+    return max(_clear_scaled(56, max(130 * max(0.0, 0.6 - mean), need) + 400 * busy, 160), _least_tint(low, high))
+
+
+def _least_tint(low: float, high: float) -> int:
+    """The least tint the window's dimmest words (colors().dim) can be read over, from the darkest
+    (low) to the brightest (high) of what is behind it: never thinned, however clear the glass.
+    Thinned to half at full transparency, a light card over a dark sign-in page came out a middling
+    grey its dim lines could not be seen on (Keytap's picker, 2026-12-25)."""
+    dark = is_dark()
+    c = _colors(dark, True)
+    dim = _relative(c.dim)
+    if dark:
+        limit = _shown((dim + 0.05) / DIM_READ - 0.05)
+        chip = c.chip.alphaF()                   # what lies in a box, on its paler ground, too
+        limit, worst = (limit - chip) / (1 - chip), high
+    else:
+        limit, worst = _shown((dim + 0.05) * DIM_READ - 0.05), low
+    if (worst <= limit) if dark else (worst >= limit):
+        return 0
+    fill = walled(QColor(0, 0, 0) if dark else QColor(255, 255, 255))
+    ground = _shown(_relative(fill))
+    return min(255, math.ceil(255 * (worst - limit) / (worst - ground)))
+
+
+def _shown(light: float) -> float:
+    """The grey (0 to 1, as a screen is given it) that looks this bright (_relative, reversed)."""
+    light = max(0.0, light)
+    return light * 12.92 if light <= 0.0031308 else 1.055 * light ** (1 / 2.4) - 0.055
 
 
 def _paint_frosted(painter, rect, radius: float, window: QWidget, lens: QPixmap) -> None:
@@ -3591,7 +3715,8 @@ def _paint_fade(obj, state: dict, painter: QPainter) -> bool:
     radius = min(8.0, r.height() / 2) if radius is None else radius
     path = QPainterPath()
     path.addRoundedRect(r, radius, radius)
-    dark = is_dark()
+    with mode_of(obj):
+        dark = is_dark()
     hover, press = state['hover'], state['press']
     if hover > 0.01:
         painter.fillPath(path, QColor(255, 255, 255, int((22 if dark else 70) * hover)))
