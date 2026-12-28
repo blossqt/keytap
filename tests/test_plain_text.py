@@ -15,11 +15,12 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'app'))
 
 from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 
 from keytap import matching  # noqa: E402
+from keytap.ui.suitetoast import Question  # noqa: E402
 from keytap.ui import dialogs, theme  # noqa: E402
 from keytap.ui.picker import Picker  # noqa: E402
 from keytap.ui.unlock import UnlockCard  # noqa: E402
@@ -84,9 +85,12 @@ class PlainTextTests(unittest.TestCase):
         tip = theme.plain_tip(TITLE)
         self.assertNotIn('<b>', tip)
         self.assertIn('&lt;b&gt;', tip)
-        box = theme.message_box(QMessageBox.Question, f'Delete “{TITLE}”?')
-        self.assertEqual(box.textFormat(), Qt.PlainText)
-        self.assertIn(TITLE, box.text())
+        box = Question(None, f'Delete “{TITLE}”?', f'“{TITLE}” cannot be restored.', ['Cancel', 'Delete'])
+        self.addCleanup(box.deleteLater)
+        shown = [line for line in box.findChildren(QLabel) if TITLE in line.text()]
+        self.assertEqual(len(shown), 2, 'the title and the words under it')
+        for line in shown:
+            self.assertEqual(line.textFormat(), Qt.PlainText)
 
 
 if __name__ == '__main__':

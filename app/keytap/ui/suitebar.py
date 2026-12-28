@@ -171,6 +171,7 @@ class TopBar(QWidget):
         self.row.insertWidget(self.row.indexOf(self.hanami_button), widget)
         self._own.append(widget)
         QWidget.setTabOrder(widget, self.hanami_button)         # Tab goes left to right
+        QWidget.setTabOrder(self.hanami_button, self.settings_button)
         return widget
 
     def add_tool(self, mark: str, tip: str, action=None) -> BarButton:

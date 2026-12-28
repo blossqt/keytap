@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QGuiApplication, QColor, QIcon, QPainter, QPixmap
 
 from . import suiteicons
 
@@ -79,6 +79,15 @@ def render_app_icon(size: int) -> QPixmap:
     hole = k['hole']
     painter.drawEllipse(QRectF(cx - hole, cy - hole, 2 * hole, 2 * hole))
     painter.end()
+    return pixmap
+
+
+def logo(size: int) -> QPixmap:
+    """The app icon at size px on screen, drawn with the screen's own pixels: sharp at 150%."""
+    screen = QGuiApplication.primaryScreen()
+    ratio = screen.devicePixelRatio() if screen else 1.0
+    pixmap = render_app_icon(round(size * ratio))
+    pixmap.setDevicePixelRatio(ratio)
     return pixmap
 
 

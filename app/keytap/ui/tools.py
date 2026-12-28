@@ -10,13 +10,14 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
-                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QPushButton, QRadioButton, QSizePolicy, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from .. import generator
 from .editor import Secret
 from . import icons, suitesettings, theme
+from .suitetoast import ask
 
 
 def _title(text: str, size: float = 13) -> QLabel:
@@ -547,10 +548,11 @@ class SendsWindow(_Window):
         send = self.current or {}
         if not send.get('id'):
             return
-        box = theme.message_box(QMessageBox.Question, f'Delete the Send “{send.get("name")}”? Its link stops working.',
-                                QMessageBox.Yes | QMessageBox.Cancel, self)
-        box.setDefaultButton(QMessageBox.Cancel)
-        if box.exec() == QMessageBox.Yes:
+        try:
+            delete = ask(self, f'Delete the Send “{send.get("name")}”?', 'Its link stops working.', 'Delete')
+        except RuntimeError:        # Keytap locked while it asked: the question went with this window
+            return
+        if delete:
             send_id = str(send['id'])
             self.controller.run_vault(lambda: self.controller.vault.delete_send(send_id), None,
                                       lambda _, error: self._after(error))

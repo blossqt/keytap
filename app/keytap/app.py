@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication
 
 from . import (APP_NAME, __version__, background, focus, hello, items, matching, package, passkeys, provider,
                sequence, suitelog, totp, typer, win32)
@@ -39,7 +39,7 @@ from .ui import icons, theme
 from .ui.dialogs import SignInDialog, WelcomeDialog, bring_up
 from .ui.inline import InlineMenu
 from .ui.picker import Picker
-from .ui.suitetoast import ToastStack
+from .ui.suitetoast import ToastStack, tell
 from .ui.unlock import UnlockCard
 from .ui.vault_window import VaultWindow, private_mime, sample_controller
 
@@ -114,7 +114,7 @@ class Controller(QObject):
         self._pending = None           # (action, window) waiting for the vault to unlock
         self._windows: dict[str, object] = {}
         self._copied = ''
-        self.toasts = ToastStack(icons.render_app_icon(30))
+        self.toasts = ToastStack(icons.logo(20))
         self.field = None              # the login box that has the keyboard, if Keytap saw one
         self._dismissed = None         # a box whose pop-up was closed; not shown again until left
         self._inline_rect = None
@@ -167,8 +167,8 @@ class Controller(QObject):
             self.refresh_status(first=True)
         else:
             self._update_tray()
-            self.toasts.show("Bitwarden's command-line tool is missing",
-                             'Reinstall Keytap.', error=True)
+            self.toasts.later("Bitwarden's command-line tool is missing",
+                              'Reinstall Keytap.', error=True)
         win32.refresh_start_with_windows()
         QTimer.singleShot(WARM_AFTER, self._warm_up)
         # Opened by hand: the vault. Started with Windows, or the very first time
@@ -196,7 +196,7 @@ class Controller(QObject):
 
     def _status_known(self, status: Status | None, error, first: bool) -> None:
         if error is not None:
-            self.toasts.show('Could not reach Bitwarden', str(error), error=True)
+            self.toasts.later('Could not reach Bitwarden', str(error), error=True)
             return
         if self.unlocked and status.state == 'locked':
             status = Status('unlocked', status.email, status.server, status.last_sync)
@@ -207,8 +207,8 @@ class Controller(QObject):
             self.settings.welcomed = True
             self.show_welcome(first=True)
         elif first and status.state == 'unauthenticated' and not DEV:
-            self.toasts.show('Keytap is not signed in', 'Click to sign in to Bitwarden.',
-                             action=('Sign in…', self.show_sign_in))
+            self.toasts.later('Keytap is not signed in', 'Click to sign in to Bitwarden.',
+                              action=('Sign in…', self.show_sign_in), clicked=self.show_sign_in)
 
     def _set_state(self, state: str) -> None:
         s = self.status
@@ -625,11 +625,11 @@ class Controller(QObject):
                     self.show_sign_in()
                 elif 'invalid master password' in str(error).lower():
                     background.run(hello.turn_off)
-                    self.toasts.show('Keytap is locked', 'Your master password has changed since Windows Hello '
-                                     'was turned on. Unlock with it, then turn Windows Hello on again in Settings.',
-                                     error=True)
+                    self.toasts.later('Keytap is locked', 'Your master password has changed since Windows Hello '
+                                      'was turned on. Unlock with it, then turn Windows Hello on again in Settings.',
+                                      error=True)
                 else:
-                    self.toasts.show('Keytap is locked', f'Bitwarden did not unlock: {error}', error=True)
+                    self.toasts.later('Keytap is locked', f'Bitwarden did not unlock: {error}', error=True)
                 return
             key, found = result
             self.vault.use_session(key)
@@ -650,14 +650,17 @@ class Controller(QObject):
 
     def _passkeys_registered(self, _, error) -> None:
         if error is not None:
-            self.toasts.show('Passkeys are not working', str(error), error=True)
+            self.toasts.later('Passkeys are not working', str(error), error=True)
             return
         state = provider.state()
         if state == 'disabled' and not self.settings.passkeys_told:
-            self.settings.passkeys_told = True
-            self.toasts.show('Turn Keytap on for passkeys', 'Turn it on in Windows Settings > Accounts > Passkeys > '
-                             'Advanced options.',
-                             action=('Open', self.open_passkey_settings))
+            def opened():
+                self.settings.passkeys_told = True
+                self.open_passkey_settings()
+            card = self.toasts.later('Turn Keytap on for passkeys', 'Turn it on in Windows Settings > Accounts > '
+                                     'Passkeys > Advanced options.', action=('Open', opened))
+            if card is not None:            # one held back during a game counts once it is clicked
+                self.settings.passkeys_told = True
 
     @staticmethod
     def passkey_status() -> dict:
@@ -1101,7 +1104,7 @@ class Controller(QObject):
                 return
             if error is not None:
                 if not quiet:
-                    self.toasts.show('Could not sync', f'{str(error).rstrip(".")}. Using the copy on this PC.', error=True)
+                    self.toasts.later('Could not sync', f'{str(error).rstrip(".")}. Using the copy on this PC.', error=True)
                 self._extras_outdated()        # from the copy on this PC, then
                 return
             self._take_items(found)
@@ -1390,7 +1393,8 @@ class Controller(QObject):
         if self._bring_back('welcome'):
             return
         dialog = WelcomeDialog(self.settings.hotkeys, self.status.state not in ('unauthenticated', 'missing'),
-                               first=first)
+                               first=first, in_hanami=self.tray.in_suite, in_tray=self.settings.tray_shown)
+        self.tray.in_suite_changed.connect(dialog.set_where)       # Hanami may be found after it opens
         dialog.sign_in.connect(lambda: QTimer.singleShot(0, self.show_sign_in))
         dialog.accepted.connect(self._show_switches)
         self._keep('welcome', dialog)
@@ -1435,14 +1439,15 @@ class Controller(QObject):
 
     def _say_hotkey_problems(self, problems) -> None:
         for problem in problems:
-            self.toasts.show('A hotkey is not working', problem, error=True,
-                             action=('Settings…', self.show_settings))
+            self.toasts.later('A hotkey is not working', problem, error=True,
+                              action=('Settings', self.show_settings))
 
     # ------------------------------------------------------------------ tray
 
     def _make_tray(self) -> None:
         # In Hanami's cherry-blossom icon while Hanami runs, else an icon of its own.
         self.tray = SuiteTray(APP_NAME, icons.app_icon(), self)
+        self.tray.toasts = self.toasts
         self.tray.clicked.connect(self._tray_clicked)
         self.tray.set_shown(self.settings.tray_shown)
         self._update_tray()
@@ -1709,8 +1714,8 @@ def wait_to_be_keytap(app, argv: list[str], message: str) -> int | None:
         if time.monotonic() > deadline:
             print('another Keytap still runs and does not answer', flush=True)
             if '-Embedding' not in argv:        # Windows' own start, for a passkey: nobody to tell
-                QMessageBox.information(None, APP_NAME, 'Keytap is still saving. Try again in a moment.\n\n'
-                                        'If this keeps happening, end Keytap in Task Manager and open it again.')
+                tell(None, 'Keytap is still saving', 'Try again in a moment. If this keeps happening, end '
+                     'Keytap in Task Manager and open it again.')
             return 1
         time.sleep(0.2)
     return None

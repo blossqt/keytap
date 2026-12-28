@@ -35,7 +35,7 @@ from PySide6.QtCore import (QAbstractListModel, QByteArray, QEvent, QMimeData, Q
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics, QFontMetricsF, QIcon, QKeySequence, QPainter, QPixmap,
                            QShortcut, QTextDocument, QTextOption)
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QListView, QListWidget, QListWidgetItem, QMenu, QMessageBox, QPushButton,
+                               QListView, QListWidget, QListWidgetItem, QMenu, QPushButton,
                                QScrollArea, QSizePolicy, QStyle, QStyledItemDelegate, QTextEdit,
                                QToolButton, QVBoxLayout, QWidget)
 
@@ -44,7 +44,9 @@ from .. import totp
 from ..items import CARD, IDENTITY, LOGIN, NOTE, SSH_KEY, Item
 from . import icons, suitesettings, theme
 from .dialogs import SettingsDialog
+from .suitebar import LOGO, TopBar
 from .suitebloom import Blossom
+from .suitetoast import ask
 
 DOTS = '•' * 12           # the same length whatever the password's, which a screen would otherwise give away
 ROW_HEIGHT = 52
@@ -1182,18 +1184,21 @@ class VaultWindow(QWidget):
         """
 
     def _header(self) -> QWidget:
-        from .suitebar import LOGO, TopBar
-        self.bar = bar = TopBar('Keytap', icons.render_app_icon(LOGO))
+        bar = QWidget()
         bar.setObjectName('header')
         bar.setAttribute(Qt.WA_StyledBackground)
-        bar.setContentsMargins(20, 12, 12, 12)
-        bar.back.connect(self.close_settings)
-        bar.settings.connect(lambda: self.controller.show_settings())
-        bar.hanami_missing.connect(lambda: self.controller.toasts.show(
-            'Hanami could not open', 'Check that Hanami is installed and try again.', error=True))
-        self.back_button, self.settings_button = bar.back_button, bar.settings_button
+        column = QVBoxLayout(bar)
+        column.setContentsMargins(20, 12, 12, 12)
+        column.setSpacing(16)                       # a serif title and the line under it: 16, as everywhere
+        self.bar = TopBar('Keytap', icons.logo(LOGO))
+        self.bar.hanami_missing.connect(lambda: self.problem(
+            "Hanami couldn't be opened", 'Open it from the Start menu. If it is not there, install it again.'))
+        self.bar.back.connect(self.close_settings)
+        self.bar.settings.connect(lambda: self.controller.show_settings())
+        self.back_button, self.settings_button = self.bar.back_button, self.bar.settings_button
         self.account = _label('', 9, role='dim')
-        bar.set_under(self.account)
+        self.bar.set_under(self.account)
+        column.addWidget(self.bar)
 
         self.new_button = QPushButton('New')
         self.new_button.setProperty('role', 'primary')
@@ -1207,9 +1212,9 @@ class VaultWindow(QWidget):
         menu.addSeparator()
         menu.addAction(QIcon(icons.glyph('folder', theme.colors().text, 16, 1.7)), 'Folder…', self.new_folder)
         self.new_button.setMenu(menu)
-        bar.add(self.new_button)
+        self.bar.add(self.new_button)
 
-        self.tools_button = bar.add_tool('more', 'Tools', None)
+        self.tools_button = self.bar.add_tool('more', 'Tools')
         self.tools_button.setPopupMode(QToolButton.InstantPopup)
         tools = QMenu(self.tools_button)
         controller = self.controller
@@ -1223,8 +1228,8 @@ class VaultWindow(QWidget):
             tools.addAction(QIcon(icons.glyph(glyph, theme.colors().text, 16, 1.7)), words,
                             lambda a=action: getattr(controller, a)())
         self.tools_button.setMenu(tools)
-        self.sync_button = bar.add_tool('refresh', 'Sync now (Ctrl+R)', lambda: self.controller.sync())
-        self.lock_button = bar.add_tool('lock', 'Lock (Ctrl+L)', lambda: self.controller.lock())
+        self.sync_button = self.bar.add_tool('refresh', 'Sync now (Ctrl+R)', lambda: self.controller.sync())
+        self.lock_button = self.bar.add_tool('lock', 'Lock (Ctrl+L)', lambda: self.controller.lock())
         return bar
 
     def _vault_page(self) -> QWidget:
@@ -1334,7 +1339,7 @@ class VaultWindow(QWidget):
     def _header_for_settings(self, on: bool) -> None:
         self.bar.show_back(on)
         for shortcut in self._shortcuts:
-            shortcut.setEnabled(not on)  # never copy a hidden password from Settings
+            shortcut.setEnabled(not on)             # Ctrl+P would copy a password unseen
         self._dim_flower(on)
 
     def _dim_flower(self, on: bool) -> None:
@@ -1679,11 +1684,7 @@ class VaultWindow(QWidget):
             self.act(name, found)
 
     def _ask(self, question: str, detail: str, yes: str) -> bool:
-        box = theme.message_box(QMessageBox.Question, question, QMessageBox.Cancel, self)
-        box.setInformativeText(detail)
-        go = box.addButton(yes, QMessageBox.DestructiveRole)
-        box.exec()
-        return box.clickedButton() is go
+        return ask(self, question, detail, yes)
 
     def _edit(self, raw: dict, item_id: str) -> None:
         from .editor import ItemEditor

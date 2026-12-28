@@ -111,22 +111,84 @@ def section(title: str) -> tuple[QFrame, QVBoxLayout]:
     return frame, layout
 
 
+def _box(item) -> tuple[QRect, QWidget] | None:
+    """The box a form's name is beside, and where it is (as the field is, in the form's widget):
+    the field, or the topmost box in it, not the note under it. None for words alone."""
+    if item.isEmpty():                              # hidden, or a stretch
+        return None
+    widget = item.widget()
+    if widget is None:
+        inner = item.layout()
+        found = [_box(inner.itemAt(n)) for n in range(inner.count())] if inner else []
+        return min((f for f in found if f), key=lambda f: f[0].top(), default=None)
+    if isinstance(widget, QLabel):
+        return None
+    inner = widget.layout()
+    if inner is None:
+        return widget.geometry(), widget
+    inner.activate()                                # a holder just sized: its boxes placed now
+    found = _box(inner)
+    return (found[0].translated(widget.pos()), found[1]) if found else None
+
+
+def _beside(rows: QFormLayout, row: int) -> tuple[QLabel, QRect, QWidget] | None:
+    """A form's name with a box beside it, the box's one line (a box of many lines: its first),
+    and the box. None for a row hidden, without a name, or with its name above the field."""
+    name, field = rows.itemAt(row, QFormLayout.LabelRole), rows.itemAt(row, QFormLayout.FieldRole)
+    line = name.widget() if name else None
+    if not isinstance(line, QLabel) or line.isHidden() or field is None:
+        return None
+    found = _box(field)
+    if found is None:
+        return None
+    box, widget = found
+    if line.geometry().right() >= box.left() and line.geometry().left() <= box.right():
+        return None
+    if box.height() > 64:
+        box.setHeight(32)
+    return line, box, widget
+
+
 class _Form(QFormLayout):
-    """Qt gives a name at most 7/4 of the height it asks for, and a theme.Label asks only for its
-    letters': beside a box it fell short of the row, and its letters sat above the box's middle."""
+    """A form whose names are level with their boxes, however tall. QFormLayout leaves a name at
+    the top, at its own height, beside a box much taller (Windows' are), and centres it on a box
+    and the note under it together."""
 
     def addRow(self, *row) -> None:
-        if len(row) == 2 and isinstance(row[0], QLabel):
-            row[0].setMinimumHeight(24)
-        super().addRow(*row)
+        super().addRow(*self._named(row))
+
+    def insertRow(self, at, *row) -> None:
+        super().insertRow(at, *self._named(row))
+
+    @staticmethod
+    def _named(row: tuple) -> tuple:
+        """A name given as a string, as a theme.Label like the others, not a plain QLabel."""
+        if len(row) != 2 or not isinstance(row[0], str) or not row[0]:
+            return row
+        name = label(row[0])
+        if isinstance(row[1], QWidget):
+            name.setBuddy(row[1])
+        return name, row[1]
+
+    def setGeometry(self, rect: QRect) -> None:
+        super().setGeometry(rect)
+        for row in range(self.rowCount()):
+            found = _beside(self, row)
+            if found is None:
+                continue
+            name, box, _ = found
+            at = name.geometry()
+            height = name.heightForWidth(at.width()) if name.wordWrap() else name.sizeHint().height()
+            height = max(height, box.height())          # a name of two lines: centred on the box too
+            name.setGeometry(at.x(), box.y() + (box.height() - height) // 2, at.width(), height)
 
 
 def form() -> QFormLayout:
     """Settings with a name before each, in a section: the names in a column on the left."""
     rows = _Form()
     rows.setContentsMargins(0, 0, 0, 0)
-    # a name the row's height, its letters centred in it (theme.Label) and so level with the
-    # box's words beside it: centred by the layout, a name with a g sat high
+    # a name the box's height (_Form), its letters centred in it (theme.Label) and so level with
+    # the box's words beside it: centred by the layout, a name with a g sat high
     rows.setLabelAlignment(Qt.AlignLeft)
     rows.setFormAlignment(Qt.AlignLeft | Qt.AlignTop)
     rows.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
@@ -1069,8 +1131,10 @@ def misaligned(window: QWidget, tolerance: float = 1.0) -> list[tuple[str, str, 
     a widget named 'about' beside it, as a field's name over its value). A picture (a logo) is
     measured by the picture, not its label's box, and a line over even part of it is checked:
     a title with a line under it, centred as a pair on a logo, sat well above it (the user,
-    2026-12-16: "why is the keytap title so high and not centered relative to the logo")."""
-    from PySide6.QtCore import QRect
+    2026-12-16: "why is the keytap title so high and not centered relative to the logo").
+
+    A form's name is also checked against its row's box wherever that is: in a holder widget of
+    its own, or so much lower than the name that the two barely overlap."""
     from PySide6.QtWidgets import QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit, QStyle
 
     def thing(w) -> bool:
@@ -1115,6 +1179,20 @@ def misaligned(window: QWidget, tolerance: float = 1.0) -> list[tuple[str, str, 
             if shared < (0.3 * at.height() if picture(w) else 0.6 * min(r.height(), at.height())):
                 continue
             gap = middle - (r.top() + r.height() / 2)
+            if abs(gap) > tolerance:
+                off.append((line.text(), type(w).__name__, round(gap, 1)))
+    for rows in window.findChildren(QFormLayout):
+        for row in range(rows.rowCount()):
+            found = _beside(rows, row)
+            if found is None:
+                continue
+            line, box, w = found
+            if not isinstance(line, theme.Label) or not line.isVisibleTo(window) or not w.isVisibleTo(window) \
+                    or not line.text() or line._rich() or not line._one_line() \
+                    or any(text == line.text() for text, _, _ in off):
+                continue
+            top, base = line.letters()
+            gap = line.y() + (top + base) / 2 - (box.y() + box.height() / 2)
             if abs(gap) > tolerance:
                 off.append((line.text(), type(w).__name__, round(gap, 1)))
     return off

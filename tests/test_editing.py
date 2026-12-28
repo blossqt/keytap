@@ -55,6 +55,9 @@ class Toasts:
     def show(self, title, text='', error=False, action=None):
         self.shown.append((title, text, error))
 
+    def later(self, title, text='', error=False, **more):
+        self.show(title, text, error)
+
     def titles(self):
         return [title for title, _, _ in self.shown]
 
@@ -557,9 +560,9 @@ class QuitTests(unittest.TestCase):
         with mock.patch.object(keytap_app, 'become_the_keytap', lambda: False), \
                 mock.patch.object(keytap_app, 'send', lambda message: None), \
                 mock.patch.object(keytap_app, 'TAKEOVER_SECONDS', 0.3), \
-                mock.patch.object(keytap_app.QMessageBox, 'information') as told:
+                mock.patch.object(keytap_app, 'tell') as told:
             self.assertEqual(keytap_app.wait_to_be_keytap(app, [], 'show'), 1)
-            self.assertIn('still saving', told.call_args.args[2])
+            self.assertIn('still saving', told.call_args.args[1])
             self.assertEqual(keytap_app.wait_to_be_keytap(app, ['-Embedding'], 'startup'), 1)
             self.assertEqual(told.call_count, 1)
         with mock.patch.object(keytap_app, 'become_the_keytap', lambda: True):
