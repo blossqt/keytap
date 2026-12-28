@@ -2084,8 +2084,30 @@ def restyle(widget: QWidget, make) -> None:
 
 
 def _restyle_now(widget: QWidget) -> None:
+    before = [(part, part.font()) for part in widget.findChildren(QWidget)]
     with mode_of(widget):
         widget.setStyleSheet(widget._suite_restyle())
+    _keep_fonts(before)
+
+
+def _keep_fonts(before: list) -> None:
+    """Styled a second time, a widget takes the app's font (9 pt) and no longer its window's (10 pt
+    in most): Qt lets one with a style sheet inherit none. All words shrank so about two seconds after
+    each start, as the wallpaper's colour came in (2026-12-28). Each whose font changed is given the
+    one it had inherited, every time, as Qt takes it away again with the next; what its style sheet
+    says of the font still goes before it."""
+    for part, was in before:
+        try:
+            now = part.font()
+            if now.families() == was.families() and now.pointSizeF() == was.pointSizeF():
+                continue
+            above = part
+            while not above.isWindow() and not above.testAttribute(Qt.WA_SetFont):
+                above = above.parentWidget()
+            if above is not part and above.testAttribute(Qt.WA_SetFont):
+                part.setFont(above.font())
+        except RuntimeError:            # gone meanwhile
+            continue
 
 
 def on_restyle(callback) -> None:
@@ -2320,11 +2342,14 @@ class _Frosting(QObject):
         elif kind == QEvent.Show:
             _place(obj)
             _stop_unpainted(obj)
-            if _screen_glass(obj):
+            # A framed window back from the taskbar is on screen already: a shot would show the window
+            # itself, and for over a second it lay over that rather than its glass (2026-12-28)
+            restored = event.spontaneous() and not _frameless(obj)
+            if _screen_glass(obj) and not restored:
                 _capture(obj)                       # not on screen yet: what is behind it, as it is
                 if _painted(obj):
                     _watch_around(obj, start=True)
-            if glass_on() and not _frameless(obj):
+            if glass_on() and not _frameless(obj) and not restored:
                 _bridge(obj)
             if glass_on():
                 _apply_glass(obj)

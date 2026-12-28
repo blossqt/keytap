@@ -25,7 +25,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QAbstractListModel, QEvent, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QRegion
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QHeaderView, QLabel, QLineEdit, QPlainTextEdit,
                                QRadioButton, QScrollArea, QStyle, QTextEdit, QWidget)
 
 from . import suitetheme as theme
@@ -182,6 +182,7 @@ class Blossom(QObject):
         self._regions: dict[int, QRegion] = {}
         self.covered = None  # optional callback for opaque overlays, in window coordinates
         self._looked = 0.0
+        self._much, self._held = None, False    # words over a good part of it; kept as it was, a button being down
         self._bed = _Bed(self, window) if bed else None
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
@@ -334,8 +335,8 @@ class Blossom(QObject):
             return
         self._follow_pages()
         found = tuple(words_over(self._window, self.rect(), self._bed))
-        if found != self._words:
-            self._words = found
+        if found != self._words or self._held and not QApplication.mouseButtons():
+            self._words, self._mask_key = found, None
             self._picture_key = None
             self._show()
 
@@ -358,7 +359,12 @@ class Blossom(QObject):
                                   if flower.pixelColor(x, y).alpha() == 255]
                 self._coverage_key = (small, dark)
             petals = self._coverage
-            much = sum(under.contains(spot) for spot in petals) > _MUCH * max(1, len(petals))
+            # Not while a mouse button is held: a column dragged wider and narrower took its words over
+            # that part and back, and all of the flower turned stronger and dimmed again (2026-12-28)
+            self._held = self._much is not None and bool(QApplication.mouseButtons())
+            if not self._held:
+                self._much = sum(under.contains(spot) for spot in petals) > _MUCH * max(1, len(petals))
+            much = self._much
             whole = _WHOLE[dark] if much else 1.0
             image = QImage(small, QImage.Format_ARGB32_Premultiplied)
             image.fill(QColor(255, 255, 255, round(255 * whole)))
