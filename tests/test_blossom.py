@@ -187,6 +187,9 @@ class SettingsTest(unittest.TestCase):
                     self.assertEqual(made._lock.text(), 'Unlock…')
                     self.assertEqual(made._state.text(), 'Not signed in to Bitwarden'
                                      if action is Controller.sign_out else 'Locked')
+                    out = action is Controller.sign_out
+                    self.assertEqual('sakura@example.com' in made._account.text(), not out)
+                    self.assertEqual(made._sign.text(), 'Sign in…' if out else 'Sign out')
                     self.assertEqual((made._links.count(), made._delay.value()), (1, 25))
 
     def test_how_it_works_changes_starting_with_windows_only_when_asked(self):
