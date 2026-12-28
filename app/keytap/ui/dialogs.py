@@ -435,6 +435,13 @@ class SettingsDialog(QDialog):
         bottom.addWidget(buttons)
         frame.footer(bottom)
 
+    def keyPressEvent(self, event):
+        # Enter is OK, as in a window: Qt forgets a dialog's default button once it is a page.
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers() & ~Qt.KeypadModifier:
+            self.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        else:
+            super().keyPressEvent(event)
+
     def _lock_or_unlock(self) -> None:
         window, controller = self.window(), self.controller
         self.reject()                           # back to the vault, or its lock screen

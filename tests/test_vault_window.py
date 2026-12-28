@@ -451,7 +451,13 @@ class SettingsPageTest(unittest.TestCase):
         def enter(page):
             QTest.keyClick(page._sequence, Qt.Key_Return)
 
-        for text, leave in (('{USERNAME}', ok), ('{TOTP}', enter)):
+        def enter_after_ok_had_the_keyboard(page):
+            page.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).setFocus()
+            enter_in = page._delay
+            enter_in.setFocus()
+            QTest.keyClick(enter_in, Qt.Key_Return)
+
+        for text, leave in (('{USERNAME}', ok), ('{TOTP}', enter), ('{TAB}', enter_after_ok_had_the_keyboard)):
             with self.subTest(text):
                 page = self.open()
                 page._sequence.setText(text)
@@ -537,6 +543,15 @@ class SettingsPageTest(unittest.TestCase):
         next(b for b in page.findChildren(QPushButton) if b.text() == 'Unlock…').click()
         self.assert_left()
         self.assertEqual(asked, [(self.window.lock_page, None)])
+
+    def test_enter_on_cancel_cancels(self):
+        page = self.open()
+        page._sequence.setText('{USERNAME}')
+        cancel = page.findChild(QDialogButtonBox).button(QDialogButtonBox.Cancel)
+        cancel.setFocus()
+        QTest.keyClick(cancel, Qt.Key_Return)
+        self.assert_left()
+        self.assertEqual((self.accepted, self.controller.settings.sequence), ([], '{PASSWORD}'))
 
     def test_unlock_brings_back_a_card_that_waits(self):
         lock(self.controller)
