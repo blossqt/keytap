@@ -2084,8 +2084,30 @@ def restyle(widget: QWidget, make) -> None:
 
 
 def _restyle_now(widget: QWidget) -> None:
+    before = [(part, part.font()) for part in widget.findChildren(QWidget)]
     with mode_of(widget):
         widget.setStyleSheet(widget._suite_restyle())
+    _keep_fonts(before)
+
+
+def _keep_fonts(before: list) -> None:
+    """Styled a second time, a widget takes the app's font (9 pt) and no longer its window's (10 pt
+    in most): Qt lets one with a style sheet inherit none. All words shrank so about two seconds after
+    each start, as the wallpaper's colour came in (2026-12-28). Each whose font changed is given the
+    one it had inherited, every time, as Qt takes it away again with the next; what its style sheet
+    says of the font still goes before it."""
+    for part, was in before:
+        try:
+            now = part.font()
+            if now.families() == was.families() and now.pointSizeF() == was.pointSizeF():
+                continue
+            above = part
+            while not above.isWindow() and not above.testAttribute(Qt.WA_SetFont):
+                above = above.parentWidget()
+            if above is not part and above.testAttribute(Qt.WA_SetFont):
+                part.setFont(above.font())
+        except RuntimeError:            # gone meanwhile
+            continue
 
 
 def on_restyle(callback) -> None:
@@ -2320,14 +2342,19 @@ class _Frosting(QObject):
         elif kind == QEvent.Show:
             _place(obj)
             _stop_unpainted(obj)
-            if _screen_glass(obj):
+            # A framed window back from the taskbar is on screen already: a shot would show the window
+            # itself, and for over a second it lay over that rather than its glass (2026-12-28)
+            restored = event.spontaneous() and not _frameless(obj)
+            if _screen_glass(obj) and not restored:
                 _capture(obj)                       # not on screen yet: what is behind it, as it is
                 if _painted(obj):
                     _watch_around(obj, start=True)
-            if glass_on() and not _frameless(obj):
+            if glass_on() and not _frameless(obj) and not restored:
                 _bridge(obj)
             if glass_on():
                 _apply_glass(obj)
+            if restored:
+                QTimer.singleShot(0, obj, lambda: _keep_in_reach(obj))
             _animate_parts(obj)
             if _frameless(obj) and obj.property('_suite_fade'):
                 if _screen_glass(obj) and motion_on() and _unpainted_behind(obj):
@@ -2564,6 +2591,23 @@ def _place(window: QWidget) -> None:
     if window.restoreGeometry(saved) and not any(s.availableGeometry().intersects(window.frameGeometry())
                                                   for s in QGuiApplication.screens()):
         window.setGeometry(before)      # its screen is gone
+
+
+def _keep_in_reach(window: QWidget) -> None:
+    """A window whose title bar is above or beside every screen is brought back, as nobody can take
+    hold of it there: Keyglow's, nearly as tall as a laptop's screen, was restored with it above the
+    top (2026-12-28)."""
+    if not window.isVisible() or window.windowState() & (Qt.WindowMinimized | Qt.WindowMaximized | Qt.WindowFullScreen):
+        return
+    frame = window.frameGeometry()
+    bar = QRect(frame.left(), frame.top(), frame.width(), 24)
+    for screen in QGuiApplication.screens():
+        seen = bar & screen.availableGeometry()
+        if seen.height() >= 12 and seen.width() >= 60:
+            return
+    screen = QGuiApplication.screenAt(frame.center()) or window.screen() or QGuiApplication.primaryScreen()
+    room = screen.availableGeometry()
+    window.move(max(room.left(), min(frame.left(), room.right() + 1 - frame.width())), room.top())
 
 
 def _remember_place(window: QWidget) -> None:
