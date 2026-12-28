@@ -210,7 +210,7 @@ class SettingsDialog(QDialog):
             self._sync.clicked.connect(lambda: controller.sync())
             row.addWidget(self._sync)
         welcome = QPushButton('How it works')
-        welcome.clicked.connect(controller.show_welcome)
+        welcome.clicked.connect(lambda: controller.show_welcome())
         row.addWidget(welcome)
         row.addStretch(1)
         quit_button = QPushButton('Quit Keytap')
@@ -220,22 +220,13 @@ class SettingsDialog(QDialog):
         layout.addWidget(box_frame)
 
         box_frame, box = section('Bitwarden')
-        if status.state == 'unauthenticated':
-            account = 'Not signed in'
-        else:
-            account = f'Signed in as {status.email or "?"}'
-            if status.server:
-                account += f' on {status.server}'
         row = QHBoxLayout()
-        row.addWidget(_plain(account), 1)
-        if status.state not in ('unauthenticated', 'missing'):
-            sign_out = QPushButton('Sign out')
-            sign_out.clicked.connect(self._sign_out)
-            row.addWidget(sign_out)
-        else:
-            sign_in = QPushButton('Sign in…')
-            sign_in.clicked.connect(lambda: (self.reject(), controller.show_sign_in()))
-            row.addWidget(sign_in)
+        self._account = _plain('')
+        row.addWidget(self._account, 1)
+        self._sign = QPushButton()
+        self._sign.clicked.connect(self._sign_in_or_out)
+        row.addWidget(self._sign)
+        self._show_account()
         box.addLayout(row)
         layout.addWidget(box_frame)
 
@@ -442,6 +433,7 @@ class SettingsDialog(QDialog):
             self._sync.setEnabled(unlocked)
         for i in range(self._links.count()):
             self._show_link(self._links.item(i))
+        self._show_account()
         self._show_hello()
 
     def _show_version(self, cli: str) -> None:
@@ -497,6 +489,24 @@ class SettingsDialog(QDialog):
         else:
             self.reject()                   # the master password is asked for on a card of its own
             self.controller.turn_on_hello()
+
+    def _show_account(self) -> None:
+        status = self.controller.status
+        if status.state == 'unauthenticated':
+            account = 'Not signed in'
+        else:
+            account = f'Signed in as {status.email or "?"}'
+            if status.server:
+                account += f' on {status.server}'
+        self._account.setText(account)
+        self._sign.setText('Sign in…' if status.state in ('unauthenticated', 'missing') else 'Sign out')
+
+    def _sign_in_or_out(self) -> None:
+        if self.controller.status.state in ('unauthenticated', 'missing'):
+            self.reject()
+            self.controller.show_sign_in()
+        else:
+            self._sign_out()
 
     def _sign_out(self) -> None:
         answer = QMessageBox.question(self, 'Keytap', 'Sign out of Bitwarden on this PC? '
