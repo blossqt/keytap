@@ -1385,7 +1385,7 @@ class VaultWindow(QWidget):
         for button in (self.sync_button, self.lock_button, self.new_button, self.tools_button):
             button.setEnabled(controller.unlocked)
         if self.settings_page is not None:
-            self.settings_page.refresh()                # login names follow the lock
+            self.settings_page.refresh()                # login names go with the lock
         if controller.unlocked:
             if self.pages.currentWidget() is not self.vault_page:
                 self.pages.setCurrentWidget(self.vault_page)

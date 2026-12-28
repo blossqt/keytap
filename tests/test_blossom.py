@@ -10,6 +10,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='1')
@@ -130,8 +131,10 @@ class BlossomTest(unittest.TestCase):
 
 
 class SettingsTest(unittest.TestCase):
-    def test_settings_has_the_flower_in_place_of_the_photo(self):
+    def dialog(self, **values):
+        """The Settings page of a stand-in controller, its settings the ones given over these."""
         controller = mock.MagicMock()
+        controller.unlocked = False
         controller.status = Status('locked', 'sakura@example.com', '')
         controller.hotkey_problems, controller.cli_version, controller.hello_supported = {}, '', False
         controller.hello_on.return_value = False
@@ -141,13 +144,79 @@ class SettingsTest(unittest.TestCase):
         settings.key_delay, settings.idle_minutes = 10, 30
         for flag in ('compat_typing', 'inline', 'lock_with_windows', 'tray_shown'):
             setattr(settings, flag, False)
+        for name, value in values.items():
+            setattr(settings, name, value)
         with mock.patch.object(dialogs.background, 'run'), \
                 mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False):
-            controller.unlocked = False
             window = VaultWindow(controller)
             page = window.show_settings()
         self.addCleanup(window.deleteLater)
         self.addCleanup(window.close)
+        return page
+
+    def test_locking_updates_open_settings_and_keeps_unsaved_choices(self):
+        from keytap.app import Controller
+        made = self.dialog(links={'example.exe': LOGINS[0].id, 'other.exe': '2'}, lock_with_windows=True)
+        c = made.controller
+        # (what a VaultWindow does for its Settings: tests/test_vault_window.py)
+        c._windows = {'vault': SimpleNamespace(refresh=made.refresh)}
+        c._generation, c.card, c.hello_supported, c.typing = 0, None, True, False
+        for name in ('lock', '_forget_vault', '_refresh_vault', 'link_target', 'login_name'):
+            setattr(c, name, getattr(Controller, name).__get__(c))
+
+        def set_state(state):
+            c.unlocked = c.logins is not None
+            Controller._set_state(c, state)
+        c._set_state = set_state
+        made._links.takeItem(1)
+        made._delay.setValue(25)
+        with mock.patch('keytap.app.background.run'), \
+                mock.patch('keytap.app.win32.idle_seconds', return_value=36000):
+            for action in (Controller.lock, Controller._check_idle, Controller._windows_locking, Controller.sign_out):
+                with self.subTest(action.__name__):
+                    c.logins = list(LOGINS)
+                    set_state('unlocked')
+                    shown = made._links.item(0).text()
+                    self.assertIn(LOGINS[0].name, shown)
+                    self.assertTrue(made._sync.isEnabled())
+                    self.assertTrue(made._hello.isEnabled() or c.hello_on())
+                    action(c)
+                    self.assertNotIn(LOGINS[0].name, made._links.item(0).text())
+                    self.assertIn('unlock to see which', made._links.item(0).text())
+                    self.assertFalse(made._sync.isEnabled())
+                    self.assertEqual(made._lock.text(), 'Unlock…')
+                    self.assertEqual(made._state.text(), 'Not signed in to Bitwarden'
+                                     if action is Controller.sign_out else 'Locked')
+                    self.assertEqual((made._links.count(), made._delay.value()), (1, 25))
+
+    def test_how_it_works_changes_starting_with_windows_only_when_asked(self):
+        for before in (False, True):
+            for way, toggle, change in (('close', True, False), ('reject', True, False), ('accept', False, False),
+                                        ('accept', True, True)):
+                with self.subTest(before=before, way=way, toggle=toggle), \
+                        mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=before), \
+                        mock.patch.object(dialogs.win32, 'set_start_with_windows') as put:
+                    made = dialogs.WelcomeDialog({}, signed_in=True)
+                    self.addCleanup(made.deleteLater)
+                    made.show()
+                    self.assertEqual(made.startup.isChecked(), before)
+                    if toggle:
+                        made.startup.toggle()
+                    getattr(made, way)()
+                    self.assertEqual(put.call_args_list, [mock.call(not before)] if change else [])
+
+    def test_the_first_time_starting_with_windows_is_suggested(self):
+        with mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False), \
+                mock.patch.object(dialogs.win32, 'set_start_with_windows') as put:
+            made = dialogs.WelcomeDialog({}, signed_in=True, first=True)
+            self.addCleanup(made.deleteLater)
+            self.assertTrue(made.startup.isChecked())
+            made.accept()
+            put.assert_called_once_with(True)
+
+    def test_settings_has_the_flower_in_place_of_the_photo(self):
+        page = self.dialog()
+        window = page.window()
         window.show()
         QApplication.processEvents()
         # Settings is a page of the vault window: the window's flower, and none of its own.
@@ -165,8 +234,6 @@ class SettingsTest(unittest.TestCase):
 
 class PickerBlossomTest(unittest.TestCase):
     def test_the_login_window_has_it_under_its_words(self):
-        from types import SimpleNamespace
-
         from keytap.matching import URI
         from keytap.ui.picker import Picker
         picker = Picker(LOGINS, [SimpleNamespace(login=LOGINS[0], strength=URI)], 'example.com')

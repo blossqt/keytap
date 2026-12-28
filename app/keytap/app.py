@@ -204,7 +204,7 @@ class Controller(QObject):
         self._refresh_vault()
         if first and not self.settings.welcomed and not DEV:
             self.settings.welcomed = True
-            self.show_welcome()
+            self.show_welcome(first=True)
         elif first and status.state == 'unauthenticated' and not DEV:
             self.toasts.show('Keytap is not signed in', 'Click to sign in to Bitwarden.',
                              action=('Sign in…', self.show_sign_in))
@@ -1337,6 +1337,7 @@ class Controller(QObject):
                               and window.settings_page is None else None)     # Settings opened since
 
     def _refresh_vault(self) -> None:
+        """The vault window, and Settings if it is open there, as things are now."""
         window = self._windows.get('vault')
         if window is not None:
             try:
@@ -1357,10 +1358,11 @@ class Controller(QObject):
             page.accepted.connect(self.apply_inline)
             page.accepted.connect(self._update_tray)
 
-    def show_welcome(self) -> None:
+    def show_welcome(self, first: bool = False) -> None:
         if self._bring_back('welcome'):
             return
-        dialog = WelcomeDialog(self.settings.hotkeys, self.status.state not in ('unauthenticated', 'missing'))
+        dialog = WelcomeDialog(self.settings.hotkeys, self.status.state not in ('unauthenticated', 'missing'),
+                               first=first)
         dialog.sign_in.connect(lambda: QTimer.singleShot(0, self.show_sign_in))
         self._keep('welcome', dialog)
 

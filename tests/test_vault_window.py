@@ -9,6 +9,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # Windows' own fonts: offscreen Qt otherwise has none, and draws every letter as a wide box.
@@ -18,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialogButtonBox,  # noqa: E402
-                               QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QPushButton, QTextEdit, QWidget)
+                               QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+                               QTextEdit, QWidget)
 
 app = QApplication.instance() or QApplication([])
 
@@ -340,7 +342,7 @@ def settings_controller():
     settings.key_delay, settings.idle_minutes, settings.tray_shown = 10, 30, True
     settings.compat_typing = settings.inline = settings.lock_with_windows = False
     controller.hotkey_problems, controller.cli_version, controller.hello_supported = {}, '1.0', False
-    controller.passkey_status = lambda: None
+    controller.passkey_status, controller.card = lambda: None, None
     controller.show_welcome = controller.open_passkey_settings = lambda: None
     controller.link_target = lambda value: next(
         (login.name for login in controller.logins or [] if login.id == value), 'a login (unlock to see which)')
