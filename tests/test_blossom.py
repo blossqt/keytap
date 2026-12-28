@@ -154,7 +154,7 @@ class SettingsTest(unittest.TestCase):
         made = self.dialog(links={'example.exe': LOGINS[0].id, 'other.exe': '2'}, lock_with_windows=True)
         self.addCleanup(made.deleteLater)
         c = made.controller
-        c._windows, c._generation, c.card, c.hello_supported = {'settings': made}, 0, None, True
+        c._windows, c._generation, c.card, c.typing, c.hello_supported = {'settings': made}, 0, None, False, True
         for name in ('lock', '_forget_vault', '_refresh_vault', 'link_target', 'login_name'):
             setattr(c, name, getattr(Controller, name).__get__(c))
 
