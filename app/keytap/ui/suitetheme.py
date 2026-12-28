@@ -2353,8 +2353,6 @@ class _Frosting(QObject):
                 _bridge(obj)
             if glass_on():
                 _apply_glass(obj)
-            if restored:
-                QTimer.singleShot(0, obj, lambda: _keep_in_reach(obj))
             _animate_parts(obj)
             if _frameless(obj) and obj.property('_suite_fade'):
                 if _screen_glass(obj) and motion_on() and _unpainted_behind(obj):
@@ -2591,23 +2589,6 @@ def _place(window: QWidget) -> None:
     if window.restoreGeometry(saved) and not any(s.availableGeometry().intersects(window.frameGeometry())
                                                   for s in QGuiApplication.screens()):
         window.setGeometry(before)      # its screen is gone
-
-
-def _keep_in_reach(window: QWidget) -> None:
-    """A window whose title bar is above or beside every screen is brought back, as nobody can take
-    hold of it there: Keyglow's, nearly as tall as a laptop's screen, was restored with it above the
-    top (2026-12-28)."""
-    if not window.isVisible() or window.windowState() & (Qt.WindowMinimized | Qt.WindowMaximized | Qt.WindowFullScreen):
-        return
-    frame = window.frameGeometry()
-    bar = QRect(frame.left(), frame.top(), frame.width(), 24)
-    for screen in QGuiApplication.screens():
-        seen = bar & screen.availableGeometry()
-        if seen.height() >= 12 and seen.width() >= 60:
-            return
-    screen = QGuiApplication.screenAt(frame.center()) or window.screen() or QGuiApplication.primaryScreen()
-    room = screen.availableGeometry()
-    window.move(max(room.left(), min(frame.left(), room.right() + 1 - frame.width())), room.top())
 
 
 def _remember_place(window: QWidget) -> None:
