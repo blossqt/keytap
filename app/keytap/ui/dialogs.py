@@ -178,6 +178,8 @@ class SignInDialog(QDialog):
 class SettingsDialog(QDialog):
     PAGES = [('gear', 'General'), ('keyboard', 'Typing'), ('grid', 'Programs'), ('lock', 'Locking'),
              ('key', 'Passkeys')]
+    STATES = {'missing': "Bitwarden's command-line tool is missing", 'checking': 'Starting…',
+              'unauthenticated': 'Not signed in to Bitwarden', 'locked': 'Locked', 'unlocked': 'Unlocked'}
 
     def __init__(self, controller, parent=None):
         super().__init__(parent)
@@ -194,22 +196,21 @@ class SettingsDialog(QDialog):
         # ---------------------------------------------------------------- general
         layout = frame.add(*next(pages))
         status = controller.status
-        words = {'missing': "Bitwarden's command-line tool is missing", 'checking': 'Starting…',
-                 'unauthenticated': 'Not signed in to Bitwarden', 'locked': 'Locked',
-                 'unlocked': 'Unlocked'}
-        box_frame, box = section(words.get(status.state, status.state))
+        box_frame, box = section(self.STATES.get(status.state, status.state))
+        self._state = box_frame.findChild(QLabel, 'section_title')
         row = QHBoxLayout()
         row.setSpacing(8)
+        self._lock = self._sync = None
         if status.state in ('locked', 'unlocked'):
-            lock = QPushButton('Lock now' if controller.unlocked else 'Unlock…')
-            lock.clicked.connect(lambda: (self.reject(), controller._lock_or_unlock()))
-            row.addWidget(lock)
-            sync = QPushButton('Sync now')
-            sync.setEnabled(controller.unlocked)
-            sync.clicked.connect(lambda: controller.sync())
-            row.addWidget(sync)
+            self._lock = QPushButton('Lock now' if controller.unlocked else 'Unlock…')
+            self._lock.clicked.connect(lambda: (self.reject(), controller._lock_or_unlock()))
+            row.addWidget(self._lock)
+            self._sync = QPushButton('Sync now')
+            self._sync.setEnabled(controller.unlocked)
+            self._sync.clicked.connect(lambda: controller.sync())
+            row.addWidget(self._sync)
         welcome = QPushButton('How it works')
-        welcome.clicked.connect(controller.show_welcome)
+        welcome.clicked.connect(lambda: controller.show_welcome())
         row.addWidget(welcome)
         row.addStretch(1)
         quit_button = QPushButton('Quit Keytap')
@@ -219,22 +220,13 @@ class SettingsDialog(QDialog):
         layout.addWidget(box_frame)
 
         box_frame, box = section('Bitwarden')
-        if status.state == 'unauthenticated':
-            account = 'Not signed in'
-        else:
-            account = f'Signed in as {status.email or "?"}'
-            if status.server:
-                account += f' on {status.server}'
         row = QHBoxLayout()
-        row.addWidget(_plain(account), 1)
-        if status.state not in ('unauthenticated', 'missing'):
-            sign_out = QPushButton('Sign out')
-            sign_out.clicked.connect(self._sign_out)
-            row.addWidget(sign_out)
-        else:
-            sign_in = QPushButton('Sign in…')
-            sign_in.clicked.connect(lambda: (self.reject(), controller.show_sign_in()))
-            row.addWidget(sign_in)
+        self._account = _plain('')
+        row.addWidget(self._account, 1)
+        self._sign = QPushButton()
+        self._sign.clicked.connect(self._sign_in_or_out)
+        row.addWidget(self._sign)
+        self._show_account()
         box.addLayout(row)
         layout.addWidget(box_frame)
 
@@ -431,6 +423,19 @@ class SettingsDialog(QDialog):
         bottom.addWidget(buttons)
         frame.footer(bottom)
 
+    def refresh(self) -> None:
+        """What is shown of the vault, as it is now (locked meanwhile, say). Choices not saved yet stay."""
+        state, unlocked = self.controller.status.state, self.controller.unlocked
+        self._state.setText(self.STATES.get(state, state))
+        if self._lock is not None:
+            self._lock.setText('Lock now' if unlocked else 'Unlock…')
+            self._lock.setEnabled(state in ('locked', 'unlocked'))
+            self._sync.setEnabled(unlocked)
+        for i in range(self._links.count()):
+            self._show_link(self._links.item(i))
+        self._show_account()
+        self._show_hello()
+
     def _show_version(self, cli: str) -> None:
         self._versions.setText(f'Keytap {__version__}' + (f'  ·  Bitwarden CLI {cli}' if cli else ''))
 
@@ -484,6 +489,24 @@ class SettingsDialog(QDialog):
         else:
             self.reject()                   # the master password is asked for on a card of its own
             self.controller.turn_on_hello()
+
+    def _show_account(self) -> None:
+        status = self.controller.status
+        if status.state == 'unauthenticated':
+            account = 'Not signed in'
+        else:
+            account = f'Signed in as {status.email or "?"}'
+            if status.server:
+                account += f' on {status.server}'
+        self._account.setText(account)
+        self._sign.setText('Sign in…' if status.state in ('unauthenticated', 'missing') else 'Sign out')
+
+    def _sign_in_or_out(self) -> None:
+        if self.controller.status.state in ('unauthenticated', 'missing'):
+            self.reject()
+            self.controller.show_sign_in()
+        else:
+            self._sign_out()
 
     def _sign_out(self) -> None:
         answer = QMessageBox.question(self, 'Keytap', 'Sign out of Bitwarden on this PC? '
@@ -565,7 +588,8 @@ class SettingsDialog(QDialog):
 class WelcomeDialog(QDialog):
     sign_in = Signal()
 
-    def __init__(self, hotkeys_now: dict[str, str], signed_in: bool, parent=None):
+    def __init__(self, hotkeys_now: dict[str, str], signed_in: bool, parent=None, *, first: bool = False):
+        """first: shown by itself the first time Keytap runs, when starting with Windows is suggested."""
         super().__init__(parent)
         theme.frost(self)
         self.setWindowTitle('Keytap')
@@ -593,7 +617,7 @@ class WelcomeDialog(QDialog):
         text.setWordWrap(True)
         layout.addWidget(text)
         self.startup = QCheckBox('Start Keytap when I sign in to Windows')
-        self.startup.setChecked(True)
+        self.startup.setChecked(first or win32.starts_with_windows())
         layout.addWidget(self.startup)
         buttons = QDialogButtonBox()
         if signed_in:
@@ -606,8 +630,8 @@ class WelcomeDialog(QDialog):
         ok.setDefault(True)
         buttons.accepted.connect(self.accept)
         layout.addWidget(buttons)
-        self.finished.connect(self._apply)
+        self.accepted.connect(self._apply)      # closed any other way, nothing changes
 
-    def _apply(self, _) -> None:
+    def _apply(self) -> None:
         if self.startup.isChecked() != win32.starts_with_windows():
             win32.set_start_with_windows(self.startup.isChecked())
