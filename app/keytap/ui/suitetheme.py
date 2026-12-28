@@ -3967,10 +3967,13 @@ def _draw_once(widget, kind, ratio: float, x: float, y: float) -> tuple:
     global _told, _once_made
     _once_made = time.perf_counter()
     size = tried = widget.size()
+    if kind is QFrame and ratio * 4 % 1:
+        return ()               # a scale of one's own, 110% say: a small card's far edges fall otherwise than a large one's
     if kind is QFrame:          # a card's middle is all alike: drawn small, and compared at a size that is quick to
         size, tried = _small(size), _small(size, 40)        # (a large one whole took a tenth of a second)
     paper = _Paper(widget)
     painter = QPainter(paper)
+    QWidget.initPainter(widget, painter)    # a style sheet's bold is the painter's first font made bold: else the app's, not its own
     _told = words = []
     try:
         _as_styled(widget, kind, painter, size)
@@ -4002,6 +4005,7 @@ def _draw_once(widget, kind, ratio: float, x: float, y: float) -> tuple:
         p.end()
         page.setDevicePixelRatio(ratio)
         p = QPainter(page)
+        QWidget.initPainter(widget, p)
         p.setWorldTransform(moved)
         draw(p)
         p.end()
@@ -4032,6 +4036,8 @@ def _draw_once(widget, kind, ratio: float, x: float, y: float) -> tuple:
             p.drawImage(0, 0, picture)
             p.end()
             layers[above] = layers[above][0], layers[above][1] | spots
+    if not layers:                      # what is drawn is outside the window: a card scrolled away
+        return ()
     layers = [picture for picture, _ in layers]
     at = QPointF(left - x, top - y)
 
