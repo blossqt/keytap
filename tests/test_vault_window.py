@@ -1168,7 +1168,7 @@ class ToastTest(unittest.TestCase):
         import faulthandler
         from unittest import mock
         from keytap.ui import suitetheme
-        from keytap.ui.toast import ToastStack
+        from keytap.ui.suitetoast import ToastStack
         faulthandler.dump_traceback_later(20, exit=True)
         try:
             with mock.patch.object(suitetheme, 'motion_on', lambda: True):

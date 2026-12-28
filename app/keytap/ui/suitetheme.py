@@ -771,7 +771,10 @@ def veil() -> QColor:
 def _acrylic_like() -> QColor:
     """Windows' Acrylic over the screen softened, near enough: mostly its tint, a little of what is
     behind showing through."""
-    return QColor(44, 44, 44, 205) if is_dark() else QColor(250, 250, 250, 190)
+    # The normal veil is painted over this too. Respect the transparency setting
+    # instead of covering the blurred scene with a second nearly opaque layer.
+    alpha = max(50, _clear_scaled(120 if is_dark() else 105))
+    return walled(QColor(44, 44, 44, alpha) if is_dark() else QColor(250, 250, 250, alpha))
 
 
 WALL_SHARE = 0.5          # how far the glass's tint leans to the wallpaper's hue, at its own lightness
@@ -2452,7 +2455,11 @@ def _bridge_from(window: QWidget, shot: QPixmap) -> None:
             w._suite_veiled = None
             w.update()
 
-    QTimer.singleShot(_BRIDGE_HOLD, fade)
+    # A window reopened from the tray already has its DWM backdrop. Avoid holding
+    # a still image over it for the entire cold-start interval.
+    warm = getattr(window, '_suite_bridge_shown', False)
+    window._suite_bridge_shown = True
+    QTimer.singleShot(80 if warm else _BRIDGE_HOLD, fade)
 
 
 def _paint_veiled_bridge(painter, window: QWidget, tint: QColor) -> bool:
@@ -2586,9 +2593,25 @@ def _place(window: QWidget) -> None:
     except OSError:
         return
     before = window.geometry()
-    if window.restoreGeometry(saved) and not any(s.availableGeometry().intersects(window.frameGeometry())
-                                                  for s in QGuiApplication.screens()):
+    if not window.restoreGeometry(saved):
+        return
+    frame = window.frameGeometry()
+    screens = [s.availableGeometry() for s in QGuiApplication.screens()]
+    if not any(room.intersects(frame) for room in screens):
         window.setGeometry(before)      # its screen is gone
+    elif window.property('_suite_fit_saved_height') and not (window.isMaximized() or window.isFullScreen()):
+        room = max(screens, key=lambda r: r.intersected(frame).width() * r.intersected(frame).height())
+        _fit_saved_height(window, room)
+
+
+def _fit_saved_height(window: QWidget, room: QRect) -> None:
+    """Recover an oversized frame saved on a taller screen, retaining its monitor and width."""
+    frame = window.frameGeometry()
+    if frame.height() <= room.height():
+        return
+    chrome = max(0, frame.height() - window.height())
+    window.resize(window.width(), max(window.minimumHeight(), room.height() - chrome))
+    window.move(frame.left(), room.top())
 
 
 def _remember_place(window: QWidget) -> None:

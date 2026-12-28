@@ -39,7 +39,7 @@ from .ui import icons, theme
 from .ui.dialogs import SignInDialog, WelcomeDialog, bring_up
 from .ui.inline import InlineMenu
 from .ui.picker import Picker
-from .ui.toast import ToastStack
+from .ui.suitetoast import ToastStack
 from .ui.unlock import UnlockCard
 from .ui.vault_window import VaultWindow, private_mime, sample_controller
 
@@ -114,7 +114,7 @@ class Controller(QObject):
         self._pending = None           # (action, window) waiting for the vault to unlock
         self._windows: dict[str, object] = {}
         self._copied = ''
-        self.toasts = ToastStack()
+        self.toasts = ToastStack(icons.render_app_icon(30))
         self.field = None              # the login box that has the keyboard, if Keytap saw one
         self._dismissed = None         # a box whose pop-up was closed; not shown again until left
         self._inline_rect = None

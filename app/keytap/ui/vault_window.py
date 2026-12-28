@@ -1182,39 +1182,18 @@ class VaultWindow(QWidget):
         """
 
     def _header(self) -> QWidget:
-        bar = QWidget()
+        from .suitebar import LOGO, TopBar
+        self.bar = bar = TopBar('Keytap', icons.render_app_icon(LOGO))
         bar.setObjectName('header')
         bar.setAttribute(Qt.WA_StyledBackground)
-        column = QVBoxLayout(bar)
-        column.setContentsMargins(20, 12, 12, 12)
-        column.setSpacing(16)                       # a serif title and the line under it: 16, as everywhere
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        row.addStrut(34)                            # its buttons' height, shown or not (Settings)
-        self.back_button = QPushButton('‹  Back')
-        self.back_button.setToolTip('Back (Esc)')
-        self.back_button.setAccessibleName('Back')
-        self.back_button.setCursor(Qt.PointingHandCursor)
-        self.back_button.clicked.connect(lambda: self.close_settings())
-        self.back_button.hide()
-        row.addWidget(self.back_button)
-        logo = QLabel()
-        logo.setPixmap(icons.render_app_icon(30))
-        row.addWidget(logo)
-        # The title is centred on the logo (and the buttons), on one row; the account goes under
-        # the title, not beside the logo: the user, 2026-12-16, "why is the keytap title so high
-        # and not centered relative to the logo" (a title and its line, centred as a pair on the
-        # logo, put the title well above it). Both fill their row, so each is centred by its letters.
-        row.addWidget(_serif('Keytap', 17), 1)
-        column.addLayout(row)
-        under = QHBoxLayout()
-        under.setSpacing(0)
-        under.addSpacing(logo.sizeHint().width() + row.spacing())     # starts under the title
-        self._under, self._indent = under, under.itemAt(0).spacerItem()
-        self._title_indent = self._indent.sizeHint().width()
+        bar.setContentsMargins(20, 12, 12, 12)
+        bar.back.connect(self.close_settings)
+        bar.settings.connect(lambda: self.controller.show_settings())
+        bar.hanami_missing.connect(lambda: self.controller.toasts.show(
+            'Hanami could not open', 'Check that Hanami is installed and try again.', error=True))
+        self.back_button, self.settings_button = bar.back_button, bar.settings_button
         self.account = _label('', 9, role='dim')
-        under.addWidget(self.account, 1)
-        column.addLayout(under)
+        bar.set_under(self.account)
 
         self.new_button = QPushButton('New')
         self.new_button.setProperty('role', 'primary')
@@ -1228,9 +1207,9 @@ class VaultWindow(QWidget):
         menu.addSeparator()
         menu.addAction(QIcon(icons.glyph('folder', theme.colors().text, 16, 1.7)), 'Folder…', self.new_folder)
         self.new_button.setMenu(menu)
-        row.addWidget(self.new_button)
+        bar.add(self.new_button)
 
-        self.tools_button = self._tool('more', 'Tools', None)
+        self.tools_button = bar.add_tool('more', 'Tools', None)
         self.tools_button.setPopupMode(QToolButton.InstantPopup)
         tools = QMenu(self.tools_button)
         controller = self.controller
@@ -1244,25 +1223,9 @@ class VaultWindow(QWidget):
             tools.addAction(QIcon(icons.glyph(glyph, theme.colors().text, 16, 1.7)), words,
                             lambda a=action: getattr(controller, a)())
         self.tools_button.setMenu(tools)
-        self.sync_button = self._tool('refresh', 'Sync now (Ctrl+R)', lambda: self.controller.sync())
-        self.lock_button = self._tool('lock', 'Lock (Ctrl+L)', lambda: self.controller.lock())
-        settings = self._tool('sliders', 'Settings', lambda: self.controller.show_settings())
-        for button in (self.tools_button, self.sync_button, self.lock_button, settings):
-            row.addWidget(button)
-        self.settings_button = settings
+        self.sync_button = bar.add_tool('refresh', 'Sync now (Ctrl+R)', lambda: self.controller.sync())
+        self.lock_button = bar.add_tool('lock', 'Lock (Ctrl+L)', lambda: self.controller.lock())
         return bar
-
-    @staticmethod
-    def _tool(glyph: str, tip: str, action) -> QToolButton:
-        button = QToolButton()
-        button.setIcon(QIcon(icons.glyph(glyph, theme.colors().text, 18, 1.7)))
-        button.setIconSize(QSize(18, 18))
-        button.setFixedSize(34, 34)
-        button.setToolTip(tip)
-        button.setCursor(Qt.PointingHandCursor)
-        if action is not None:
-            button.clicked.connect(action)
-        return button
 
     def _vault_page(self) -> QWidget:
         page = QWidget()
@@ -1369,16 +1332,9 @@ class VaultWindow(QWidget):
             self.lock_page.password.setFocus()
 
     def _header_for_settings(self, on: bool) -> None:
-        self.back_button.setVisible(on)
-        for button in (self.new_button, self.tools_button, self.sync_button, self.lock_button,
-                       self.settings_button):
-            button.setVisible(not on)
+        self.bar.show_back(on)
         for shortcut in self._shortcuts:
-            shortcut.setEnabled(not on)             # Ctrl+P would copy a password unseen
-        # the account stays under the title, which Back pushes along
-        back = self.back_button.sizeHint().width() + 12 if on else 0
-        self._indent.changeSize(self._title_indent + back, 0)
-        self._under.invalidate()
+            shortcut.setEnabled(not on)  # never copy a hidden password from Settings
         self._dim_flower(on)
 
     def _dim_flower(self, on: bool) -> None:

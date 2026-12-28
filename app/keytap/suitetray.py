@@ -41,6 +41,7 @@ class SuiteTray(QObject):
         self._items: list[dict] = []
         self._tooltip = app
         self._shown = True
+        self.toasts = None              # the app's ToastStack (ui\suitetoast.py), if it has one
         self._local = QSystemTrayIcon(icon, self)
         self._menu = QMenu()
         self._local.setContextMenu(self._menu)
@@ -85,9 +86,18 @@ class SuiteTray(QObject):
             self._link.stop()
         self._update_local()
 
-    def notify(self, title: str, body: str = '', msecs: int = 5000) -> bool:
-        """A notification from the tray: Hanami's icon if folded in, else the app's own."""
-        if self.in_suite and self._link.notify(title, body):
+    def notify(self, title: str, body: str = '', msecs: int = 5000, click: str = '', button: str = '',
+               error: bool = False) -> bool:
+        """A card in the corner: Hanami's if folded in, so all the apps' go in one stack, else the
+        app's own (toasts), or Windows' notification for an app with none. click: the id `clicked`
+        gives when the card, or its button (named so), is clicked. Kept back during a full-screen game.
+        A Hanami too old to pass a click back is not asked to: the app shows that card itself."""
+        hanami = self._link.passes_clicks or not (click or button) or self.toasts is None
+        if self.in_suite and hanami and self._link.notify(title, body, click, button, error):
+            return True
+        if self.toasts is not None:
+            go = (lambda: self.clicked.emit(click)) if click else None
+            self.toasts.later(title, body, error=error, action=(button, go) if button and go else None, clicked=go)
             return True
         if self._local.isVisible():
             self._local.showMessage(title, body, self._icon, msecs)

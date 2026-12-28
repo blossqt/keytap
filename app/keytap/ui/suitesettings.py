@@ -111,9 +111,19 @@ def section(title: str) -> tuple[QFrame, QVBoxLayout]:
     return frame, layout
 
 
+class _Form(QFormLayout):
+    """Qt gives a name at most 7/4 of the height it asks for, and a theme.Label asks only for its
+    letters': beside a box it fell short of the row, and its letters sat above the box's middle."""
+
+    def addRow(self, *row) -> None:
+        if len(row) == 2 and isinstance(row[0], QLabel):
+            row[0].setMinimumHeight(24)
+        super().addRow(*row)
+
+
 def form() -> QFormLayout:
     """Settings with a name before each, in a section: the names in a column on the left."""
-    rows = QFormLayout()
+    rows = _Form()
     rows.setContentsMargins(0, 0, 0, 0)
     # a name the row's height, its letters centred in it (theme.Label) and so level with the
     # box's words beside it: centred by the layout, a name with a g sat high
@@ -255,13 +265,29 @@ def indent(line: QLabel) -> None:
     line.setContentsMargins(0, 0, 0, 0)
 
 
+class _PageTitle(theme.Label):
+    """A page's title, trimmed as if it held every kind of letter. Trimmed to its own (theme.Label),
+    "Appearance" was taller than "General", and the title and all under it moved a few pixels from
+    page to page."""
+
+    def _ink(self, text, width):
+        return super()._ink('Abdgjy', width)
+
+
+def page_title(text: str) -> QLabel:
+    """A settings page's title: its letters stand at one height on every page."""
+    line = _PageTitle(text)
+    line.setFont(theme.serif(21))
+    return line
+
+
 def page(title: str, about: str = '') -> tuple[QWidget, QVBoxLayout]:
     """A page: its title, and a line about it if it needs one."""
     widget = QWidget()
     layout = QVBoxLayout(widget)
     layout.setContentsMargins(4, 4, 4, 4)
     layout.setSpacing(ITEMS)                    # its title, its sections: even
-    layout.addWidget(heading(title, 21))
+    layout.addWidget(page_title(title))
     if about:
         layout.addWidget(label(about, SMALL, role='dim', wrap=True))
     return widget, layout
@@ -423,12 +449,15 @@ class _SideRows(QStyledItemDelegate):
     in a column (pink while chosen), its name bold while chosen, a faint tint under the pointer;
     a row that can't be chosen is a heading over the rows below it (or, empty, a gap)."""
 
-    HEADING = 32
+    def __init__(self, view, compact=False):
+        super().__init__(view)
+        self.heading_height = 26 if compact else 32
+        self.row_height = 32 if compact else Nav.ROW
 
     def sizeHint(self, option, index):
         if not index.flags() & Qt.ItemIsEnabled:
-            return QSize(10, self.HEADING if index.data() else 8)
-        return QSize(10, Nav.ROW)
+            return QSize(10, self.heading_height if index.data() else 8)
+        return QSize(10, self.row_height)
 
     def paint(self, p, option, index):
         # On glass a row is kept as a picture once drawn (text on a see-through window is drawn
@@ -570,11 +599,11 @@ class _SidePill(QObject):
         return False
 
 
-def sidebar(view: QAbstractItemView) -> None:
+def sidebar(view: QAbstractItemView, *, compact: bool = False) -> None:
     """Give a list down a window's side the settings windows' look: rows of the same height and
     type, headings over them (rows that can't be chosen), counts at the right (COUNT), and the
     pill sliding to the row chosen. A checkable row that can't be chosen shows a tick."""
-    view.setItemDelegate(_SideRows(view))
+    view.setItemDelegate(_SideRows(view, compact))
     view.setMouseTracking(True)
     view.viewport().setAttribute(Qt.WA_Hover)
     view.setFrameShape(QFrame.NoFrame)
