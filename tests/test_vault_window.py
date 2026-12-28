@@ -172,6 +172,21 @@ class VaultWindowTest(unittest.TestCase):
         self.assertFalse(any(key[0] == 'Games' for key in suitesettings._rows))
         self.assertFalse(any('Games' in key for key in suitetheme._rises))
 
+    def test_a_main_buttons_icon_follows_light_and_dark(self):
+        from unittest.mock import patch
+        from keytap.ui import suitetheme, theme
+        button = self.window.new_button
+
+        def ink():
+            picture = button.icon().pixmap(16, 16).toImage()
+            return max((picture.pixelColor(x, y) for x in range(picture.width()) for y in range(picture.height())),
+                       key=lambda c: c.alpha()).lightness()
+        self.addCleanup(theme._draw_marks)
+        for dark in (True, False):              # deep rose on the pale pink, white on the rose
+            with patch.object(suitetheme, 'is_dark', return_value=dark):
+                suitetheme._suite_changed()
+                self.assertEqual(ink() < 100, dark)
+
     def test_locking_clears_the_window(self):
         self.select('GitHub')
         self.controller.unlocked = False

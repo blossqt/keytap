@@ -563,10 +563,10 @@ class Details(QScrollArea):
 
         def button(text: str, glyph: str, name: str, primary: bool = False, tip: str = '') -> QPushButton:
             made = QPushButton(text)
-            made.setIcon(QIcon(icons.glyph(glyph, theme.primary_ink() if primary else theme.colors().text, 16, 1.7)))
             made.setCursor(Qt.PointingHandCursor)
             if primary:
                 made.setProperty('role', 'primary')
+            theme.mark(made, glyph)
             made.setToolTip(tip)
             made.clicked.connect(lambda: act(name, self.item))
             row.addWidget(made)
@@ -1177,7 +1177,7 @@ class VaultWindow(QWidget):
 
         self.new_button = QPushButton('New')
         self.new_button.setProperty('role', 'primary')
-        self.new_button.setIcon(QIcon(icons.glyph('plus', theme.primary_ink(), 16, 2)))
+        theme.mark(self.new_button, 'plus', 16, 2)
         self.new_button.setCursor(Qt.PointingHandCursor)
         self.new_button.setToolTip('New item (Ctrl+N)')
         menu = QMenu(self.new_button)

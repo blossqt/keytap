@@ -7,11 +7,12 @@ step across the suite's apps - plus the one Keytap adds below.
 from __future__ import annotations
 
 import html
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtGui import Qt as GuiQt
 from PySide6.QtWidgets import QMessageBox
 
@@ -58,6 +59,35 @@ class Label(suitetheme.Label):
     def setTextFormat(self, format) -> None:
         super().setTextFormat(format)
         self._fit_rich()
+
+
+_marked = weakref.WeakSet()          # the buttons whose icon follows light and dark
+
+
+def mark(button, glyph: str, size: int = 16, weight: float = 1.7) -> None:
+    """Give a button its icon in the colour of its words, and again whenever light or dark changes: a
+    main button's words are white in light and deep rose in dark."""
+    button._mark = (glyph, size, weight)
+    _marked.add(button)
+    _draw_mark(button)
+
+
+def _draw_mark(button) -> None:
+    from . import icons
+    glyph, size, weight = button._mark
+    ink = primary_ink() if button.property('role') == 'primary' else colors().text
+    button.setIcon(QIcon(icons.glyph(glyph, ink, size, weight)))
+
+
+def _draw_marks() -> None:
+    for button in list(_marked):
+        try:
+            _draw_mark(button)
+        except RuntimeError:            # gone
+            _marked.discard(button)
+
+
+suitetheme.on_restyle(_draw_marks)
 
 
 def plain_tip(text: str) -> str:
