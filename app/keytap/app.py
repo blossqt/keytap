@@ -204,7 +204,7 @@ class Controller(QObject):
         self._refresh_vault()
         if first and not self.settings.welcomed and not DEV:
             self.settings.welcomed = True
-            self.show_welcome()
+            self.show_welcome(first=True)
         elif first and status.state == 'unauthenticated' and not DEV:
             self.toasts.show('Keytap is not signed in', 'Click to sign in to Bitwarden.',
                              action=('Sign in…', self.show_sign_in))
@@ -1336,12 +1336,14 @@ class Controller(QObject):
                               if window.pages.currentWidget() is window.lock_page else None)
 
     def _refresh_vault(self) -> None:
-        window = self._windows.get('vault')
-        if window is not None:
-            try:
-                window.refresh()
-            except RuntimeError:            # closed and deleted a moment ago
-                self._windows.pop('vault', None)
+        """Every open window that shows something of the vault, as it is now."""
+        for name in ('vault', 'settings'):
+            window = self._windows.get(name)
+            if window is not None:
+                try:
+                    window.refresh()
+                except RuntimeError:            # closed and deleted a moment ago
+                    self._windows.pop(name, None)
 
     def show_settings(self) -> None:
         if self._bring_back('settings'):
@@ -1352,10 +1354,11 @@ class Controller(QObject):
         dialog.accepted.connect(self._update_tray)
         self._keep('settings', dialog)
 
-    def show_welcome(self) -> None:
+    def show_welcome(self, first: bool = False) -> None:
         if self._bring_back('welcome'):
             return
-        dialog = WelcomeDialog(self.settings.hotkeys, self.status.state not in ('unauthenticated', 'missing'))
+        dialog = WelcomeDialog(self.settings.hotkeys, self.status.state not in ('unauthenticated', 'missing'),
+                               first=first)
         dialog.sign_in.connect(lambda: QTimer.singleShot(0, self.show_sign_in))
         self._keep('welcome', dialog)
 
