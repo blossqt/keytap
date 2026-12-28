@@ -427,44 +427,294 @@ class SettingsPageTest(unittest.TestCase):
         from keytap.ui import suitesettings
         self.assertEqual(suitesettings.misaligned(self.window), [])
 
-    def test_back_cancel_and_esc_discard(self):
-        def cancel(page):
-            page.findChild(QDialogButtonBox).button(QDialogButtonBox.Cancel).click()
-
-        ways = {'back': lambda page: self.window.back_button.click(), 'cancel': cancel,
+    def test_back_and_esc_leave_and_save_what_was_typed(self):
+        ways = {'back': lambda page: self.window.back_button.click(),
                 'esc': lambda page: QTest.keyClick(app.focusWidget(), Qt.Key_Escape),
-                'esc on Back': lambda page: QTest.keyClick(self.window.back_button, Qt.Key_Escape)}
-        for name, leave in ways.items():
+                'esc on Back': lambda page: QTest.keyClick(self.window.back_button, Qt.Key_Escape),
+                'close': lambda page: self.window.close()}
+        for number, (name, leave) in enumerate(ways.items()):
             with self.subTest(name):
                 page = self.open()
-                page._sequence.setText('{USERNAME}')
+                self.assertIsNone(page.findChild(QDialogButtonBox), 'no OK or Cancel')
+                page._sequence.setText('{USERNAME}' + 'x' * number)
                 leave(page)
                 self.assert_left()
-                self.assertEqual((len(self.finished), self.accepted), (1, []))
-                self.assertEqual(self.controller.settings.sequence, '{PASSWORD}')
-                self.assertIs(app.focusWidget(), self.window.search)
+                self.assertEqual(len(self.finished), 1)
+                self.assertEqual(self.controller.settings.sequence, '{USERNAME}' + 'x' * number)
 
-    def test_ok_and_enter_save(self):
-        def ok(page):
-            page.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+    def test_an_invalid_box_is_not_saved_on_leaving(self):
+        page = self.open()
+        page._sequence.setText('{NOPE')
+        page.reject()
+        self.assert_left()
+        self.assertEqual(self.controller.settings.sequence, '{PASSWORD}')
 
-        def enter(page):
-            QTest.keyClick(page._sequence, Qt.Key_Return)
+    def test_enter_saves_the_box_and_stays(self):
+        page = self.open()
+        said = []
+        page.changed.connect(said.append)
+        page.focusProxy().choose(1)
+        page._sequence.setFocus()
+        page._sequence.setText('{USERNAME}')
+        QTest.keyClick(page._sequence, Qt.Key_Return)
+        self.assertEqual((self.controller.settings.sequence, said), ('{USERNAME}', ['sequence']))
+        page._sequence.setText('{NOPE')
+        QTest.keyClick(page._sequence, Qt.Key_Return)
+        self.assertEqual((self.controller.settings.sequence, said), ('{USERNAME}', ['sequence']))
+        self.assertTrue(page._sequence_problem.isVisible())
+        self.assertIn('Still using', page._sequence_problem.text())
+        page._delay.setFocus()
+        page._delay.selectAll()
+        QTest.keyClicks(page._delay, '42')
+        self.assertEqual(self.controller.settings.key_delay, 10, 'not by the digit')
+        QTest.keyClick(page._delay, Qt.Key_Return)
+        self.assertEqual((self.controller.settings.key_delay, said[-1]), (42, 'delay'))
+        self.assertIs(self.window.settings_page, page)
 
-        def enter_after_ok_had_the_keyboard(page):
-            page.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).setFocus()
-            enter_in = page._delay
-            enter_in.setFocus()
-            QTest.keyClick(enter_in, Qt.Key_Return)
+    def test_switches_and_choices_save_at_once_and_say_only_what_changed(self):
+        page = self.open()
+        said = []
+        page.changed.connect(said.append)
+        page._compat.click()
+        page._with_windows.click()
+        page._inline.click()
+        page._idle.setCurrentIndex(0)
+        settings = self.controller.settings
+        self.assertEqual((settings.compat_typing, settings.lock_with_windows, settings.inline, settings.idle_minutes),
+                         (True, True, True, 5))
+        self.assertEqual(said, ['compat', 'lock', 'inline', 'idle'])
+        page.reject()
+        self.assertEqual(len(said), 4, 'leaving saves nothing more')
 
-        for text, leave in (('{USERNAME}', ok), ('{TOTP}', enter), ('{TAB}', enter_after_ok_had_the_keyboard)):
-            with self.subTest(text):
+    def record(self, page, action, key, modifiers=Qt.ControlModifier | Qt.AltModifier):
+        page.focusProxy().choose(1)
+        box = page._keys[action]
+        box.setFocus()
+        app.processEvents()
+        QTest.keyClick(box, key, modifiers)
+        box.editingFinished.emit()
+        return box, page._key_lines[action]
+
+    def test_a_hotkey_is_saved_when_recorded(self):
+        page = self.open()
+        said = []
+        page.changed.connect(said.append)
+        _, line = self.record(page, 'type', Qt.Key_K)
+        self.assertEqual(self.controller.settings.hotkeys, {'type': 'Ctrl+Alt+K', 'pick': 'Ctrl+Alt+Shift+A'})
+        self.assertEqual((said, line.isVisible()), (['hotkeys'], False))
+
+    def test_a_hotkey_that_cannot_be_keeps_the_old_one(self):
+        page = self.open()
+        said = []
+        page.changed.connect(said.append)
+        before = dict(self.controller.settings.hotkeys)
+        for key, modifiers, why in ((Qt.Key_A, Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier, 'different'),
+                                    (Qt.Key_K, Qt.ShiftModifier, 'requires')):
+            with self.subTest(why):
+                _, line = self.record(page, 'type', key, modifiers)
+                self.assertTrue(line.isVisible())
+                self.assertIn(why, line.text())
+                self.assertIn('Still using Ctrl+Alt+A.', line.text())
+                self.assertEqual((self.controller.settings.hotkeys, said), (before, []))
+
+    def test_a_hotkey_windows_refuses_keeps_the_old_one(self):
+        page = self.open()
+        tried = []
+
+        def apply(what):
+            keys = self.controller.settings.hotkeys
+            tried.append(keys['type'])
+            self.controller.hotkey_problems = ({'type': 'Ctrl+Alt+K is already taken by another program'}
+                                               if keys['type'] == 'Ctrl+Alt+K' else {})
+        page.changed.connect(apply)
+        _, line = self.record(page, 'type', Qt.Key_K)
+        self.assertEqual(tried, ['Ctrl+Alt+K', 'Ctrl+Alt+A'])
+        self.assertEqual(self.controller.settings.hotkeys['type'], 'Ctrl+Alt+A')
+        self.assertIn('already taken', line.text())
+        self.assertIn('Still using Ctrl+Alt+A.', line.text())
+        page.reject()
+        self.assertEqual(len(tried), 2, 'not tried again on leaving')
+
+    def test_ctrl_alone_does_not_clear_a_hotkey_but_the_clear_button_does(self):
+        page = self.open()
+        page.focusProxy().choose(1)
+        box = page._keys['type']
+        box.setFocus()
+        app.processEvents()
+        QTest.keyPress(box, Qt.Key_Control, Qt.ControlModifier)
+        QTest.keyRelease(box, Qt.Key_Control)
+        box.editingFinished.emit()
+        self.assertEqual(self.controller.settings.hotkeys['type'], 'Ctrl+Alt+A')
+        self.assertEqual(box.keySequence().toString(), 'Ctrl+Alt+A')
+        box.findChild(QAbstractButton).click()
+        self.assertEqual(self.controller.settings.hotkeys['type'], '')
+
+    def test_esc_and_enter_in_a_hotkey_box_are_not_recorded(self):
+        page = self.open()
+        page.focusProxy().choose(1)
+        box = page._keys['type']
+        box.setFocus()
+        app.processEvents()
+        QTest.keyClick(box, Qt.Key_Return)
+        self.assertIs(self.window.settings_page, page)
+        self.assertEqual(box.keySequence().toString(), 'Ctrl+Alt+A')
+        QTest.keyClick(box, Qt.Key_Escape)
+        self.assert_left()
+        self.assertEqual(self.controller.settings.hotkeys['type'], 'Ctrl+Alt+A')
+
+    def test_forgetting_a_program_asks_first(self):
+        from unittest import mock
+
+        from keytap.ui import dialogs
+        self.controller.settings.links = {'game.exe': '2'}
+        page = self.open()
+        page._links.item(0).setSelected(True)
+        forget = next(b for b in page.findChildren(QPushButton) if b.text() == 'Forget')
+        for answer, left in ((dialogs.QMessageBox.No, {'game.exe': '2'}), (dialogs.QMessageBox.Yes, {})):
+            with mock.patch.object(dialogs.QMessageBox, 'question', return_value=answer):
+                forget.click()
+            self.assertEqual(self.controller.settings.links, left)
+        self.assertEqual(page._links.count(), 0)
+
+    def test_pop_up_again_keeps_what_was_muted_meanwhile(self):
+        self.controller.settings.inline_muted = ['a.exe']
+        page = self.open()
+        self.controller.settings.inline_muted = ['a.exe', 'b.exe']
+        page._muted.item(0).setSelected(True)
+        next(b for b in page.findChildren(QPushButton) if b.text() == 'Pop up again').click()
+        self.assertEqual(self.controller.settings.inline_muted, ['b.exe'])
+
+    def test_the_tray_and_starting_with_windows_save_at_once(self):
+        from unittest import mock
+
+        from keytap.ui import dialogs
+        shown = []
+        self.controller.set_tray_shown = shown.append
+        page = self.open()
+        page._tray.click()
+        self.assertEqual(shown, [False])
+        with mock.patch.object(dialogs.win32, 'set_start_with_windows', side_effect=OSError('refused')) as put:
+            page._startup.click()
+        put.assert_called_once_with(True)
+        self.assertFalse(page._startup.isChecked(), 'not shown as on')
+        self.assertIn('refused', page._startup_problem.text())
+
+    def test_quitting_saves_the_box_being_typed_in(self):
+        from keytap.app import Controller
+        page = self.open()
+        page._sequence.setText('{USERNAME}')
+        owner = SimpleNamespace(_windows={'vault': self.window})
+        Controller._open_settings(owner).commit()          # what quit() does first
+        self.assertEqual(self.controller.settings.sequence, '{USERNAME}')
+
+    def test_swapping_the_two_hotkeys_saves_both(self):
+        page = self.open()
+        said = []
+        page.changed.connect(said.append)
+        shift = Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier
+        _, type_line = self.record(page, 'type', Qt.Key_A, shift)
+        self.assertFalse(type_line.isHidden())
+        _, pick_line = self.record(page, 'pick', Qt.Key_A)
+        self.assertEqual(self.controller.settings.hotkeys, {'type': 'Ctrl+Alt+Shift+A', 'pick': 'Ctrl+Alt+A'})
+        self.assertEqual((said, type_line.isHidden(), pick_line.isHidden()), (['hotkeys'], True, True))
+
+    def test_a_duplicate_is_saved_once_the_other_box_moves(self):
+        from PySide6.QtGui import QKeySequence
+
+        for when in ('at once', 'on leaving'):
+            with self.subTest(when):
+                self.controller.settings.hotkeys = {'type': 'Ctrl+Alt+A', 'pick': 'Ctrl+Alt+Shift+A'}
                 page = self.open()
-                page._sequence.setText(text)
-                leave(page)
-                self.assert_left()
-                self.assertEqual(self.accepted, [True])
-                self.assertEqual(self.controller.settings.sequence, text)
+                _, line = self.record(page, 'type', Qt.Key_A, Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier)
+                if when == 'at once':
+                    self.record(page, 'pick', Qt.Key_P)
+                    self.assertTrue(line.isHidden())
+                else:                               # moved behind the box's back
+                    self.controller.settings.hotkeys = {'type': 'Ctrl+Alt+A', 'pick': 'Ctrl+Alt+P'}
+                    page._keys['pick'].setKeySequence(QKeySequence('Ctrl+Alt+P'))
+                    page._seen['pick'] = 'Ctrl+Alt+P'
+                page.reject()
+                self.assertEqual(self.controller.settings.hotkeys,
+                                 {'type': 'Ctrl+Alt+Shift+A', 'pick': 'Ctrl+Alt+P'})
+
+    def disk(self):
+        """Real settings in a folder that a file can stand in the way of."""
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+
+        from keytap.settings import Settings
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        blocker = Path(folder.name, 'blocker')
+        with mock.patch.dict(os.environ, {'KEYTAP_SETTINGS': str(blocker / 'settings.ini')}):
+            self.controller.settings = Settings()
+        self.controller.set_tray_shown = lambda on: setattr(self.controller.settings, 'tray_shown', on)
+        return blocker
+
+    def test_a_failed_save_is_undone_on_the_page(self):
+        blocker = self.disk()
+        blocker.write_text('')
+        page = self.open()
+        said = []
+        page.changed.connect(said.append)
+        settings = self.controller.settings
+        page._compat.click()
+        page._tray.click()
+        page._idle.setCurrentIndex(0)
+        page._delay.setValue(99)
+        page._sequence.setText('{USERNAME}')
+        page._save_sequence()
+        self.record(page, 'type', Qt.Key_K)
+        self.assertEqual((page._compat.isChecked(), page._tray.isChecked(), page._idle.currentData(),
+                          page._delay.value(), page._sequence.text(), page._keys['type'].keySequence().toString()),
+                         (False, True, 30, 10, '{USERNAME}{TAB}{PASSWORD}{ENTER}', 'Ctrl+Alt+A'))
+        self.assertEqual((settings.compat_typing, settings.tray_shown, settings.idle_minutes, said),
+                         (False, True, 30, []))
+        self.assertIn('not changed', page._save_problem.text())
+
+    def test_a_save_works_again_once_the_disk_does(self):
+        blocker = self.disk()
+        blocker.write_text('')
+        page = self.open()
+        page._compat.click()
+        self.assertFalse(page._save_problem.isHidden())
+        blocker.unlink()
+        page._compat.click()
+        self.assertTrue(page._save_problem.isHidden())
+        self.assertTrue(page._compat.isChecked() and self.controller.settings.compat_typing)
+
+    def test_any_login_for_the_website_leaves_a_newer_choice(self):
+        from keytap import matching
+        self.controller.settings.links = {'steam.exe': '1'}
+        self.controller.login_site = lambda value: 'steampowered.com'
+        page = self.open()
+        self.controller.settings.links = {'steam.exe': '2'}             # chosen in the picker since
+        page._links.item(0).setSelected(True)
+        page._whole_site()
+        self.assertEqual(self.controller.settings.links, {'steam.exe': '2'})
+        self.assertEqual(page._links.item(0).data(Qt.UserRole), ('steam.exe', '2'))
+        page._links.item(0).setSelected(True)
+        page._whole_site()
+        self.assertEqual(self.controller.settings.links, {'steam.exe': matching.SITE_LINK + 'steampowered.com'})
+
+    def test_start_with_windows_that_stays_on_says_so(self):
+        from unittest import mock
+
+        from keytap.ui import dialogs
+
+        def at_once(work, done=None):
+            if done:
+                done(work(), None)
+        with mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=True):
+            page = self.open()
+            with mock.patch.object(dialogs.win32, 'set_start_with_windows') as put, \
+                    mock.patch.object(dialogs.background, 'run', at_once):
+                page._startup.click()
+        put.assert_called_once_with(False)
+        self.assertTrue(page._startup.isChecked())
+        self.assertIn('still starts', page._startup_problem.text())
 
     def test_locking_underneath_keeps_settings_and_clears_the_vault(self):
         self.controller.settings.links = {'game.exe': '2'}
@@ -525,14 +775,6 @@ class SettingsPageTest(unittest.TestCase):
         self.assertEqual(page._sequence.text(), '{USERNAME}')
         self.assertEqual(self.window.body.count(), 2)
 
-    def test_closing_the_window_discards_it(self):
-        page = self.open()
-        page._sequence.setText('{USERNAME}')
-        self.window.close()
-        self.assert_left()
-        self.assertEqual((len(self.finished), self.accepted), (1, []))
-        self.assertEqual(self.controller.settings.sequence, '{PASSWORD}')
-
     def test_unlock_goes_to_the_lock_screen_with_no_card(self):
         lock(self.controller)
         self.controller.hello_on = lambda: True
@@ -543,15 +785,6 @@ class SettingsPageTest(unittest.TestCase):
         next(b for b in page.findChildren(QPushButton) if b.text() == 'Unlock…').click()
         self.assert_left()
         self.assertEqual(asked, [(self.window.lock_page, None)])
-
-    def test_enter_on_cancel_cancels(self):
-        page = self.open()
-        page._sequence.setText('{USERNAME}')
-        cancel = page.findChild(QDialogButtonBox).button(QDialogButtonBox.Cancel)
-        cancel.setFocus()
-        QTest.keyClick(cancel, Qt.Key_Return)
-        self.assert_left()
-        self.assertEqual((self.accepted, self.controller.settings.sequence), ([], '{PASSWORD}'))
 
     def test_unlock_brings_back_a_card_that_waits(self):
         lock(self.controller)
@@ -602,9 +835,27 @@ class SettingsPageTest(unittest.TestCase):
             self.assertIs(window.settings_page, page)
         timer.singleShot.assert_not_called()
         c.load_extras.assert_called()
-        page.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
-        for wired in (c.apply_hotkeys, c.apply_inline, c._update_tray):
-            wired.assert_called_once_with()
+        for leaving, quiet in ((False, True), (True, False)):     # the page says it, until it is left
+            c.apply_hotkeys.reset_mock()
+            page.leaving = leaving
+            page.changed.emit('hotkeys')
+            c.apply_hotkeys.assert_called_once_with(quiet=quiet)
+        page.leaving = False
+        c.hotkeys, c.toasts = mock.Mock(), mock.Mock()
+        c.hotkeys.set.return_value = {'type': 'taken'}
+        keytap_app.Controller.apply_hotkeys(c, quiet=True)
+        c.toasts.show.assert_not_called()
+        keytap_app.Controller.apply_hotkeys(c)
+        c.toasts.show.assert_called_once()
+        for what, ran in (('sequence', (0, 0, 0)), ('hotkeys', (1, 0, 1)), ('inline', (0, 1, 1)), ('tray', (0, 0, 1))):
+            with self.subTest(what):
+                for wired in (c.apply_hotkeys, c.apply_inline, c._update_tray):
+                    wired.reset_mock()
+                page.changed.emit(what)
+                self.assertEqual((c.apply_hotkeys.call_count, c.apply_inline.call_count, c._update_tray.call_count), ran)
+        c.settings.inline = True                        # turned on from the tray
+        c._show_switches()
+        self.assertTrue(page._inline.isChecked())
         window.close()
         # Settings opened over the lock screen before Windows Hello comes up: it stays away.
         c._windows = {}

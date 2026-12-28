@@ -485,7 +485,7 @@ class QuitTests(unittest.TestCase):
     def setUp(self):
         self.fake = FakeVault()
         borrowed = ('quit', '_quitting', '_restarting', '_hide_inline', '_clear_clipboard', '_forget_vault',
-                    '_drop_pending', 'copy', '_show_card', 'unlocked',
+                    '_drop_pending', 'copy', '_show_card', 'unlocked', '_open_settings',
                     '_drop_extras')
         c = self.c = type('Quitting', (QObject,), {name: vars(Controller)[name] for name in borrowed})()
         c.vault, c.logins, c._copied = self.fake.vault, [], ''

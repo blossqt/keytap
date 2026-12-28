@@ -1147,6 +1147,7 @@ class Controller(QObject):
         self.settings.inline = on
         self.apply_inline()
         self._update_tray()
+        self._show_switches()
 
     def _field_wanted(self, window) -> bool:
         return (self.status.state in ('locked', 'unlocked') and self.card is None and not self.typing
@@ -1355,9 +1356,30 @@ class Controller(QObject):
         opened = window.settings_page is None
         page = window.show_settings()
         if opened:
-            page.accepted.connect(self.apply_hotkeys)
-            page.accepted.connect(self.apply_inline)
-            page.accepted.connect(self._update_tray)
+            page.changed.connect(self._setting_changed)
+
+    def _setting_changed(self, what: str) -> None:
+        """Settings saved something: apply that, and nothing else. The rest is read as it is used."""
+        if what == 'hotkeys':
+            page = self._open_settings()        # it says what is wrong itself, unless it is being left
+            self.apply_hotkeys(quiet=page is not None and not page.leaving)
+        elif what == 'inline':
+            self.apply_inline()
+        if what in ('hotkeys', 'inline', 'tray'):       # what the tray's menu says
+            self._update_tray()
+
+    def _open_settings(self):
+        """The Settings page, if it is showing."""
+        window = self._windows.get('vault')
+        try:
+            return getattr(window, 'settings_page', None)
+        except RuntimeError:            # closed and deleted a moment ago
+            return None
+
+    def _show_switches(self) -> None:
+        page = self._open_settings()
+        if page is not None:
+            page.show_switches()
 
     def show_welcome(self, first: bool = False) -> None:
         if self._bring_back('welcome'):
@@ -1365,11 +1387,12 @@ class Controller(QObject):
         dialog = WelcomeDialog(self.settings.hotkeys, self.status.state not in ('unauthenticated', 'missing'),
                                first=first)
         dialog.sign_in.connect(lambda: QTimer.singleShot(0, self.show_sign_in))
+        dialog.accepted.connect(self._show_switches)
         self._keep('welcome', dialog)
 
-    def apply_hotkeys(self) -> None:
+    def apply_hotkeys(self, quiet: bool = False) -> None:
         self.hotkey_problems = self.hotkeys.set(self.settings.hotkeys)
-        for problem in self.hotkey_problems.values():
+        for problem in () if quiet else self.hotkey_problems.values():
             self.toasts.show('A hotkey is not working', problem, error=True,
                              action=('Settings…', self.show_settings))
 
@@ -1431,6 +1454,9 @@ class Controller(QObject):
         if self._quitting:
             return
         self._quitting = True
+        page = self._open_settings()
+        if page is not None:
+            page.commit()               # a box still being typed in
         self.hotkeys.clear()
         self.fields.stop()
         session = self.vault.take_session()

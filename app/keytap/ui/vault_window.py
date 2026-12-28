@@ -1338,7 +1338,7 @@ class VaultWindow(QWidget):
 
     def show_settings(self):
         """Settings, as a page over the vault or its lock screen. Shown already, it is left as it
-        is, with what has been changed. The page (a SettingsDialog)."""
+        is, with what is being typed. The page (a SettingsDialog)."""
         if self.settings_page is None:
             page = self.settings_page = SettingsDialog(self.controller, self)
             page.finished.connect(lambda _: self._settings_closed())
@@ -1350,12 +1350,12 @@ class VaultWindow(QWidget):
         return self.settings_page
 
     def close_settings(self) -> None:
-        """Leave Settings with nothing saved."""
+        """Leave Settings: the page saves what is still being typed."""
         if self.settings_page is not None:
             self.settings_page.reject()
 
     def _settings_closed(self) -> None:
-        """OK, Cancel, Back or Esc: back to what was under it."""
+        """Settings was left: back to what was under it."""
         page, self.settings_page = self.settings_page, None
         if page is None:
             return
