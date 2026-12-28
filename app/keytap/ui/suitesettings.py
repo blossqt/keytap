@@ -17,8 +17,9 @@ from __future__ import annotations
 
 
 from PySide6.QtCore import (QEasingCurve, QEvent, QModelIndex, QObject, QPersistentModelIndex, QPoint,
-                            QPropertyAnimation, QRectF, QSize, Qt, QVariantAnimation, Signal)
-from PySide6.QtGui import QColor, QFont, QIcon, QKeySequence, QLinearGradient, QPainter, QPen, QPixmap, QShortcut
+                            QPropertyAnimation, QRect, QRectF, QSize, Qt, QVariantAnimation, Signal)
+from PySide6.QtGui import (QColor, QFont, QIcon, QKeySequence, QLinearGradient, QPainter, QPaintEvent, QPen, QPixmap,
+                           QShortcut)
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
                                QLabel, QLayout,
                                QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout,
@@ -163,7 +164,8 @@ class _SwitchRow(QWidget):
     box: QCheckBox
 
     def event(self, event):
-        if event.type() in (QEvent.ParentChange, QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.Hide):
+        if type(event) is not QPaintEvent and event.type() in (QEvent.ParentChange, QEvent.Move, QEvent.Resize,
+                                                               QEvent.Show, QEvent.Hide):
             self._place()
         return super().event(event)
 
@@ -381,15 +383,17 @@ class Nav(QWidget):
             p.setBrush(QColor(255, 255, 255, 14) if dark else QColor(0, 0, 0, 10))
             p.drawRoundedRect(QRectF(8, 8 + self._hover * self.ROW + 2, width, self.ROW - 4), 8, 8)
         pill = paint_pill(p, QRectF(8, 8 + self._at * self.ROW + 2, width, self.ROW - 4), self._moving)
+        asked = event.region()              # the flower under the window changes a part of it: only the marks and names there
+        body = theme.font(BODY)             # one weight: the pill shows the page chosen, and words don't shift
         for index, (mark, title) in enumerate(self._items):
-            row = QRectF(8, 8 + index * self.ROW, width, self.ROW)
-            selected = index == self._current
-            draw_mark(p, QRectF(row.left() + 14, row.top(), 24, row.height()), mark,
-                      QColor(theme.ink()) if selected else c.dim, 18)
-            p.setPen(c.text)
-            p.setFont(theme.font(BODY))       # one weight: the pill shows the page chosen, and words don't shift
-            theme.draw_line(p, QRectF(row.left() + 46, row.top(), row.width() - 50, row.height()),
-                            Qt.AlignLeft, title)
+            top = 8 + index * self.ROW
+            if asked.intersects(QRect(8 + 14, top, 24, self.ROW)):
+                draw_mark(p, QRectF(8 + 14, top, 24, self.ROW), mark,
+                          QColor(theme.ink()) if index == self._current else c.dim, 18)
+            if asked.intersects(QRect(8 + 46, top, width - 46, self.ROW)):
+                p.setPen(c.text)
+                p.setFont(body)
+                theme.draw_line(p, QRectF(8 + 46, top, width - 50, self.ROW), Qt.AlignLeft, title)
         p.end()
 
 
@@ -410,6 +414,10 @@ def paint_pill(p: QPainter, pill: QRectF, moving: float = 0.0) -> QRectF:
 COUNT = Qt.UserRole + 70        # a sidebar row's count, shown at its right; none for no count
 
 
+# asked for each row of a sidebar painted: looked up by name once, which is slow in PySide
+_ICON, _TICKED, _OVER = Qt.DecorationRole, Qt.CheckStateRole, QStyle.State_MouseOver.value
+
+
 class _SideRows(QStyledItemDelegate):
     """A sidebar's rows drawn as the settings windows' pages are: a row of Nav's height, its icon
     in a column (pink while chosen), its name bold while chosen, a faint tint under the pointer;
@@ -428,13 +436,13 @@ class _SideRows(QStyledItemDelegate):
         if not theme.glass_on():
             self._draw(p, QRectF(option.rect), option, index)
             return
-        view = option.widget
-        icon = index.data(Qt.DecorationRole)
+        view, rect = option.widget, option.rect
+        icon = index.data(_ICON)
         ratio = view.devicePixelRatioF() if view is not None else 1.0
         key = (str(index.data() or ''), index.flags().value, view is not None and view.currentIndex() == index,
-               bool(option.state & QStyle.State_MouseOver), index.data(Qt.CheckStateRole) == Qt.Checked,
+               option.state.value & _OVER, index.data(_TICKED) == Qt.Checked,
                icon.cacheKey() if isinstance(icon, QIcon) else None, str(index.data(COUNT)),
-               option.rect.width(), option.rect.height(), ratio, id(theme.colors()), theme.ink())
+               rect.width(), rect.height(), ratio, id(theme.colors()), theme.ink())
         row = _rows.get(key)
         if row is None:
             if len(_rows) > 300:

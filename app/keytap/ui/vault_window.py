@@ -30,8 +30,8 @@ from __future__ import annotations
 import math
 from types import SimpleNamespace
 
-from PySide6.QtCore import (QAbstractListModel, QByteArray, QEvent, QMimeData, QModelIndex, QRect, QRectF, QSize, Qt,
-                            QTimer, QUrl, Signal)
+from PySide6.QtCore import (QAbstractListModel, QByteArray, QEvent, QMimeData, QModelIndex, QPoint, QRect, QRectF, QSize,
+                            Qt, QTimer, QUrl, Signal)
 from PySide6.QtGui import (QColor, QDesktopServices, QFont, QFontMetrics, QFontMetricsF, QIcon, QKeySequence, QPainter, QPixmap,
                            QShortcut, QTextDocument, QTextOption)
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
@@ -149,11 +149,6 @@ class _Text(QTextEdit):
         super().showEvent(event)
         self._clear()
 
-    def changeEvent(self, event) -> None:
-        super().changeEvent(event)
-        if event.type() == QEvent.StyleChange:      # light or dark changed: styled anew
-            self._clear()
-
     def createMimeDataFromSelection(self) -> QMimeData:
         selected = self.textCursor().selectedText().replace('\u2029', '\n').replace(_BREAK, '')
         return private_mime(selected)
@@ -177,6 +172,8 @@ class _Text(QTextEdit):
             self._heights.clear()
             self.updateGeometry()
         super().changeEvent(event)
+        if event.type() == QEvent.StyleChange:      # light or dark changed: styled anew
+            self._clear()
 
     def minimumSizeHint(self) -> QSize:
         return QSize(0, QFontMetrics(self.font()).height() + self.viewportMargins().top())
@@ -264,6 +261,7 @@ class _Items(QAbstractListModel):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.items: list = []
+        self.drawn: dict = {}       # how the rows in sight are drawn (_ItemDelegate), gone as the items go
 
     def rowCount(self, parent=QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self.items)
@@ -281,6 +279,7 @@ class _Items(QAbstractListModel):
     def show(self, shown: list) -> None:
         self.beginResetModel()
         self.items = list(shown)
+        self.drawn.clear()
         self.endResetModel()
 
 
@@ -338,38 +337,59 @@ class _ItemDelegate(QStyledItemDelegate):
         return QSize(0, ROW_HEIGHT)
 
     def paint(self, painter, option, index):
-        item = index.data(Qt.UserRole)
-        c = theme.colors()
-        selected = bool(option.state & QStyle.State_Selected)
-        hovered = bool(option.state & QStyle.State_MouseOver)
-        rect = QRect(option.rect).adjusted(6, 2, -6, -2)
+        # Every row in sight is drawn again as the flower behind the list moves, ten times a second,
+        # so what is worked out for one is kept while it stays the same item in the same place.
+        model, row, state = index.model(), index.row(), option.state
+        item, c = model.items[row], theme.colors()
+        selected = bool(state & QStyle.State_Selected)
         painter.save()
+        key = option.rect.getRect(), selected, c, painter.device().devicePixelRatioF()
+        drawn = model.drawn.get(row)
+        if drawn is None or drawn[0] is not item or drawn[1] != key:
+            if len(model.drawn) > 60:           # scrolled on: those out of sight go
+                model.drawn.clear()
+            drawn = model.drawn[row] = item, key, self._worked_out(painter, item, QRect(option.rect), selected, c)
+        rect, picture, spot, signs, dim, lines = drawn[2]
         painter.setRenderHint(QPainter.Antialiasing)
-        if selected or hovered:
+        if selected or state & QStyle.State_MouseOver:
             painter.setPen(Qt.NoPen)
             painter.setBrush(c.selected if selected else c.hover)
             painter.drawRoundedRect(rect, 9, 9)
+        painter.drawPixmap(spot, picture)
+        for place, name in signs:
+            painter.drawPixmap(place, icons.glyph(name, dim, 14, 1.8))
+        for font, colour, room, flags, text in lines:
+            painter.setFont(font)
+            painter.setPen(colour)
+            painter.drawText(room, flags, text)
+        painter.restore()
+
+    @staticmethod
+    def _worked_out(painter, item, rect, selected, c) -> tuple:
+        """Where in a row everything goes, its words cut to fit: what paint() draws."""
+        rect = rect.adjusted(6, 2, -6, -2)
         text, dim = (c.selected_text, c.selected_text) if selected else (c.text, c.dim)
-        painter.drawPixmap(rect.left() + 10, rect.center().y() - 15, avatar(item.name, 30, selected, item.type, quiet=True))
-        right = rect.right() - 10
+        picture = avatar(item.name, 30, selected, item.type, quiet=True)
+        right, middle = rect.right() - 10, rect.center().y()
+        signs = []
         for wanted, name in ((item.reprompt, 'lock'), (item.favorite, 'star'), (bool(item.attachments), 'clip')):
             if wanted:
-                painter.drawPixmap(right - 14, rect.center().y() - 7, icons.glyph(name, dim, 14, 1.8))
+                signs.append((QPoint(right - 14, middle - 7), name))
                 right -= 20
         left = rect.left() + 50
         width = max(20, right - left)
-        painter.setFont(theme.font(9.75, QFont.DemiBold))
-        painter.setPen(text)
-        theme.draw_line(painter, QRect(left, rect.top() + 7, width, 19), Qt.AlignVCenter,
-                         QFontMetrics(painter.font()).elidedText(item.name, Qt.ElideRight, width))
-        painter.setFont(theme.font(9))
-        painter.setPen(dim)
         detail = item.subtitle
         if not detail and item.type == LOGIN and item.login is not None and item.login.password:
             detail = 'no username'
-        theme.draw_line(painter, QRect(left, rect.top() + 26, width, 17), Qt.AlignVCenter,
-                         QFontMetrics(painter.font()).elidedText(detail, Qt.ElideRight, width))
-        painter.restore()
+        lines = []
+        for words, font, colour, top, height in ((item.name, theme.font(9.75, QFont.DemiBold), text, 7, 19),
+                                                 (detail, theme.font(9), dim, 26, 17)):
+            painter.setFont(font)
+            font = painter.font()               # as this painter has it
+            words = QFontMetrics(font).elidedText(words, Qt.ElideRight, width)
+            room = QRectF(left, rect.top() + top, width, height)
+            lines.append((font, colour, *theme.line_rect(QFontMetricsF(font), room, Qt.AlignVCenter, words), words))
+        return rect, picture, QPoint(rect.left() + 10, middle - 15), signs, dim, lines
 
 # --------------------------------------------------------------------------- one item, in full
 
@@ -1427,6 +1447,7 @@ class VaultWindow(QWidget):
         self.details.clear()
         self._shown = None
         self._waiting = None
+        theme.forget_words()
         self.search.clear()
         # Sidebar pictures are keyed by the full folder name and count. Clearing
         # the list alone leaves those keys and their text metrics in this process.

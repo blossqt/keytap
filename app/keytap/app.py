@@ -1050,6 +1050,7 @@ class Controller(QObject):
         self._hide_inline()
         if self.card is not None:
             self.card.close()
+        theme.forget_words()            # the logins a pop-up listed, too: the vault window may never have opened
         self._clear_clipboard()
 
     def lock(self) -> None:

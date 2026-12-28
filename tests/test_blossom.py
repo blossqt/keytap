@@ -180,7 +180,10 @@ class SettingsTest(unittest.TestCase):
                     self.assertIn(LOGINS[0].name, shown)
                     self.assertTrue(made._sync.isEnabled())
                     self.assertTrue(made._hello.isEnabled() or c.hello_on())
+                    theme.suitetheme._laid['a login a pop-up listed'] = theme.suitetheme._rises['and'] = None
                     action(c)
+                    self.assertNotIn('a login a pop-up listed', theme.suitetheme._laid)
+                    self.assertNotIn('and', theme.suitetheme._rises)
                     self.assertNotIn(LOGINS[0].name, made._links.item(0).text())
                     self.assertIn('unlock to see which', made._links.item(0).text())
                     self.assertFalse(made._sync.isEnabled())
