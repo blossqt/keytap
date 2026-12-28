@@ -885,6 +885,228 @@ def matching_window():
     return WindowInfo(hwnd=1, title='Steam', class_name='X', pid=1, exe_path='C:\\Steam\\steam.exe')
 
 
+class Registry:
+    """Stands in for Windows' RegisterHotKey: a combination has one holder, who is given its
+    presses, so the window with the keyboard never sees them."""
+
+    def __init__(self):
+        self.held = {}                  # (modifiers, key) -> id, or 'another program'
+
+    def RegisterHotKey(self, window, number, modifiers, key):
+        combination = (modifiers & ~0x4000, key)                    # MOD_NOREPEAT aside
+        if combination in self.held or number in self.held.values():
+            return 0
+        self.held[combination] = number
+        return 1
+
+    def UnregisterHotKey(self, window, number):
+        for combination, holder in list(self.held.items()):
+            if holder == number:
+                del self.held[combination]
+        return 1
+
+
+class HotkeyReleaseTest(unittest.TestCase):
+    """Keytap's own hotkeys are let go while a hotkey box has the keyboard (2026-12)."""
+    CTRL_ALT = Qt.ControlModifier | Qt.AltModifier
+    SHIFT = CTRL_ALT | Qt.ShiftModifier
+
+    def setUp(self):
+        from unittest import mock
+
+        from keytap import app as keytap_app
+        from keytap import hotkeys
+        from keytap.ui import dialogs
+        self.hotkeys = hotkeys
+        self.windows = Registry()
+        for patch in (mock.patch.object(dialogs.background, 'run'),
+                      mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False),
+                      mock.patch.object(hotkeys.win32, 'user32', self.windows),
+                      mock.patch.object(keytap_app, 'bring_up', lambda w: w.show())):
+            patch.start()
+            self.addCleanup(patch.stop)
+        source = settings_controller()
+        c = self.c = keytap_app.Controller.__new__(keytap_app.Controller)
+        c.__dict__.update({name: value for name, value in vars(source).items()
+                           if not hasattr(keytap_app.Controller, name)})
+        c.status, c.logins, c.items, c._windows, c.hotkey_problems = source.status, source.logins, source.items, {}, {}
+        c.has_extras = source.has_extras
+        c.load_extras, c._update_tray, c.toasts = mock.Mock(), mock.Mock(), mock.Mock()
+        c.hotkeys = hotkeys.Hotkeys()
+        self.pressed = []
+        c.hotkeys.pressed.connect(self.pressed.append)
+        c.apply_hotkeys()
+        c.show_settings()
+        self.window = c._windows['vault']
+        self.addCleanup(self.shut, self.window)
+        self.window.activateWindow()
+        self.page = self.window.settings_page
+        self.page.focusProxy().choose(1)
+        app.processEvents()
+
+    @staticmethod
+    def shut(window):
+        try:
+            window.close()
+            window.deleteLater()
+        except RuntimeError:        # the test closed it
+            pass
+
+    def ours(self):
+        """What Keytap holds: {action: combination}."""
+        return {self.c.hotkeys._ids[number]: combination for combination, number in self.windows.held.items()
+                if number != 'another program'}
+
+    def saved(self):
+        return {action: self.hotkeys.parse(key) for action, key in self.c.settings.hotkeys.items()}
+
+    def focus(self, widget):
+        widget.setFocus()
+        app.processEvents()
+
+    def press(self, letter, modifiers):
+        """A real press: to the hotkey's holder if it has one, else to the widget with the keyboard."""
+        names = [name for bit, name in ((Qt.ControlModifier, 'Ctrl'), (Qt.AltModifier, 'Alt'),
+                                        (Qt.ShiftModifier, 'Shift')) if modifiers & bit]
+        holder = self.windows.held.get(self.hotkeys.parse('+'.join(names + [letter])))
+        if holder is None:
+            QTest.keyClick(app.focusWidget(), getattr(Qt, f'Key_{letter}'), modifiers)
+        elif holder != 'another program':
+            self.c.hotkeys._message(SimpleNamespace(message=0x0312, hWnd=None, wParam=holder))
+        app.processEvents()
+
+    def test_the_two_hotkeys_are_swapped_by_pressing_them(self):
+        self.press('A', self.CTRL_ALT)
+        self.assertEqual(self.pressed, ['type'], 'outside a box it is a hotkey')
+        type_box, pick_box = self.page._keys['type'], self.page._keys['pick']
+        self.focus(type_box)
+        self.assertEqual(self.ours(), {})
+        self.press('A', self.SHIFT)
+        self.focus(pick_box)
+        self.assertEqual(self.ours(), {})
+        self.press('A', self.CTRL_ALT)
+        self.assertEqual(self.c.settings.hotkeys, {'type': 'Ctrl+Alt+Shift+A', 'pick': 'Ctrl+Alt+A'})
+        self.assertEqual((self.ours(), self.pressed), ({}, ['type']), 'saved, and still free')
+        self.focus(self.page._sequence)
+        self.assertEqual(self.ours(), self.saved())
+        self.press('A', self.CTRL_ALT)
+        self.assertEqual(self.pressed[-1], 'pick')
+
+    def test_they_are_not_taken_between_one_box_and_the_next(self):
+        self.focus(self.page._keys['type'])
+        calls = []
+        register = self.windows.RegisterHotKey
+        self.windows.RegisterHotKey = lambda *a: calls.append(a) or register(*a)
+        self.focus(self.page._keys['pick'])
+        self.assertEqual((calls, self.ours()), ([], {}))
+
+    def test_they_come_back_however_the_box_loses_the_keyboard(self):
+        from PySide6.QtWidgets import QWidget as Other
+
+        def elsewhere():
+            other = self.other = Other()
+            self.addCleanup(other.deleteLater)
+            other.show()
+            other.activateWindow()
+
+        ways = {'another widget': lambda: self.page._sequence.setFocus(),
+                'another section': lambda: self.page.focusProxy().choose(0),
+                'another window': elsewhere,
+                'minimised': lambda: self.window.showMinimized(),
+                'hidden': lambda: self.window.hide(),
+                'locked': self.lock,
+                'Settings left': lambda: self.window.close_settings(),
+                'closed': lambda: self.window.close()}
+        for name, leave in ways.items():
+            with self.subTest(name):
+                self.shut(self.window)              # each way from a window of its own
+                app.processEvents()
+                self.c._windows.clear()
+                self.c.show_settings()
+                self.window = self.c._windows['vault']
+                self.addCleanup(self.shut, self.window)
+                self.window.activateWindow()
+                app.processEvents()
+                self.page = self.window.settings_page
+                self.page.focusProxy().choose(1)
+                self.focus(self.page._keys['type'])
+                self.assertEqual(self.ours(), {})
+                leave()
+                app.processEvents()
+                self.assertEqual(self.ours(), self.saved())
+                self.c._follow_hotkey_boxes()                   # asked again: nothing changes
+                self.assertEqual(self.ours(), self.saved())
+                self.c.toasts.show.assert_not_called()
+                if name == 'another window':                    # and back: free again
+                    self.window.activateWindow()
+                    app.processEvents()
+                    self.assertEqual(self.ours(), {})
+
+    def lock(self):
+        from unittest import mock
+
+        from keytap import app as keytap_app
+        self.c.vault = SimpleNamespace(unlocked=True, take_session=lambda: None, lock=lambda session: None,
+                                       available=True, version=lambda: '1.0')
+        with mock.patch.object(keytap_app.Controller, 'unlocked', True), \
+                mock.patch.object(self.c, '_forget_vault', create=True), \
+                mock.patch.object(self.c, '_set_state', create=True), \
+                mock.patch.object(keytap_app.background, 'run'):
+            self.c.lock()
+
+    def test_one_taken_meanwhile_by_another_program_is_reported(self):
+        self.focus(self.page._keys['type'])
+        self.windows.held[self.hotkeys.parse('Ctrl+Alt+A')] = 'another program'
+        self.focus(self.page._sequence)
+        self.assertIn('already taken', self.page._hotkey_problems.text())
+        self.c.toasts.show.assert_not_called()
+        self.assertEqual(list(self.ours()), ['pick'])
+
+    def test_one_taken_while_settings_closes_is_said_in_a_card(self):
+        self.focus(self.page._keys['type'])
+        self.windows.held[self.hotkeys.parse('Ctrl+Alt+A')] = 'another program'
+        self.window.close()
+        app.processEvents()
+        self.c.toasts.show.assert_called_once()
+
+    def test_another_programs_hotkey_is_still_refused(self):
+        self.windows.held[self.hotkeys.parse('Ctrl+Alt+K')] = 'another program'
+        box = self.page._keys['type']
+        self.focus(box)
+        box.setKeySequence('Ctrl+Alt+K')            # its press would never reach the box
+        box.editingFinished.emit()
+        self.assertEqual(self.c.settings.hotkeys['type'], 'Ctrl+Alt+A')
+        self.assertIn('already taken', self.page._key_lines['type'].text())
+        self.assertEqual(self.ours(), {})
+        self.focus(self.page._sequence)
+        self.assertEqual(self.ours(), self.saved())
+
+    def test_quitting_never_takes_them_again(self):
+        self.focus(self.page._keys['type'])
+        self.c._quitting = True                     # as quit() does, before it saves and hides
+        self.page._keys['type'].setKeySequence('Ctrl+Alt+K')
+        self.page.commit()
+        self.c.hotkeys.clear()
+        self.window.hide()
+        app.processEvents()
+        self.assertEqual((self.c.settings.hotkeys['type'], self.ours()), ('Ctrl+Alt+K', {}))
+
+    def test_the_line_about_silent_hotkeys_moves_nothing(self):
+        from keytap.ui import suitesettings
+        self.focus(self.page._sequence)
+        hint, at = self.page._silent_hint, self.page._sequence.mapTo(self.window, self.page._sequence.rect().topLeft())
+        self.assertTrue(hint.isHidden())
+        off = suitesettings.misaligned(self.window)         # the line adds nothing to it
+        for box in self.page._keys.values():
+            self.focus(box)
+            self.assertTrue(hint.isVisible())
+            self.assertEqual(self.page._sequence.mapTo(self.window, self.page._sequence.rect().topLeft()), at)
+            self.assertEqual(suitesettings.misaligned(self.window), off)
+        self.focus(self.page._sequence)
+        self.assertTrue(hint.isHidden())
+        self.assertEqual(self.page._sequence.mapTo(self.window, self.page._sequence.rect().topLeft()), at)
+
+
 class PickerSearchTest(unittest.TestCase):
     # Searching "gmail.com" on Google's sign-in listed every login with a gmail.com username.
     MAIL = [

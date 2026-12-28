@@ -7,7 +7,8 @@ import html
 
 from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import (QAbstractButton, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QFormLayout,
                                QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
                                QVBoxLayout)
@@ -179,6 +180,23 @@ class _HotkeyBox(QKeySequenceEdit):
     """Records a hotkey. Esc and Enter on their own are not recorded: Esc leaves Settings, Enter
     is done with the box."""
     leave = Signal()
+    keyboard = Signal()         # it may have got or lost the keyboard
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.keyboard.emit()
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.keyboard.emit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.keyboard.emit()
+
+    def hideEvent(self, event):         # hidden, or minimised with its window
+        super().hideEvent(event)
+        self.keyboard.emit()
 
     def keyPressEvent(self, event):
         plain = not event.modifiers() & ~Qt.KeypadModifier
@@ -206,6 +224,7 @@ class SettingsDialog(QDialog):
     """Settings, saved as they are changed: switches and choices at once, boxes when they are left
     or on Enter, and whatever is still being typed on leaving."""
     changed = Signal(str)       # what was just saved: 'hotkeys', 'inline', 'tray', ...
+    recording_changed = Signal()    # a hotkey box may have got or lost the keyboard
 
     PAGES = [('gear', 'General'), ('keyboard', 'Typing'), ('grid', 'Programs'), ('lock', 'Locking'),
              ('key', 'Passkeys')]
@@ -298,14 +317,22 @@ class SettingsDialog(QDialog):
             # The clear button says nothing through editingFinished.
             edit.findChild(QAbstractButton).clicked.connect(lambda _=False, a=action: self._clear_hotkey(a))
             edit.leave.connect(self.reject)
+            edit.keyboard.connect(self._keyboard_moved)
             self._keys[action] = edit
             rows.addRow(label(title), edit)
             self._key_lines[action] = _problem_line()
             rows.addRow(self._key_lines[action])
         box.addLayout(rows)
+        # Another program's hotkey never reaches the box, so Keytap cannot know it was pressed.
+        self._silent_hint = note('Nothing happens when you press it? Another program may be using that hotkey.')
+        keep = self._silent_hint.sizePolicy()
+        keep.setRetainSizeWhenHidden(True)          # its room is always there: nothing below moves
+        self._silent_hint.setSizePolicy(keep)
+        self._silent_hint.hide()
+        box.addWidget(self._silent_hint)
         self._hotkey_problems = _problem_line()       # what Windows would not register
         box.addWidget(self._hotkey_problems)
-        self._show_hotkey_problems()
+        self.show_hotkey_problems()
         layout.addWidget(box_frame)
 
         box_frame, box = section('Auto-type sequence')
@@ -472,6 +499,23 @@ class SettingsDialog(QDialog):
         bottom.addStretch(1)
         frame.footer(bottom)
 
+    # ------------------------------------------------------------------ hotkey boxes
+
+    def recording(self) -> bool:
+        """Whether a hotkey box has the keyboard."""
+        box = QApplication.focusWidget()
+        return (box in self._keys.values() and box.isVisible() and box.window().isActiveWindow()
+                and not box.window().isMinimized())
+
+    def stop_recording(self) -> None:
+        """Take the keyboard from a hotkey box, also from one that would get it back later."""
+        if self.window().focusWidget() in self._keys.values():
+            self.setFocus()
+
+    def _keyboard_moved(self) -> None:
+        self._silent_hint.setVisible(self.recording())
+        self.recording_changed.emit()
+
     def keyPressEvent(self, event):
         # Enter saves the box it is pressed in (the box does that), and never closes Settings.
         if event.key() not in (Qt.Key_Return, Qt.Key_Enter):
@@ -570,7 +614,7 @@ class SettingsDialog(QDialog):
     def _sequence_of(hotkey: str) -> QKeySequence:
         return QKeySequence(hotkey.replace('Win+', 'Meta+'))        # Qt's name for the Windows key
 
-    def _show_hotkey_problems(self) -> None:
+    def show_hotkey_problems(self) -> None:
         _say(self._hotkey_problems, '\n'.join(self.controller.hotkey_problems.values()))
 
     def _hotkey_box_changed(self, action: str, keys: QKeySequence) -> None:
@@ -640,7 +684,7 @@ class SettingsDialog(QDialog):
                 self.changed.emit('hotkeys')
             for name in changed:
                 _say(self._key_lines[name], f'{problems.get(name) or next(iter(problems.values()))}. {kept[name]}')
-        self._show_hotkey_problems()
+        self.show_hotkey_problems()
 
     def _save_sequence(self) -> None:
         text = self._sequence.text()

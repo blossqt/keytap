@@ -78,6 +78,7 @@ def _verifier(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
 
 class Controller(QObject):
     _quitting = False              # quit() has begun
+    _hotkeys_free = False          # let go for a hotkey box, or for good
     _restarting = False            # ...for a new copy, which waits at the socket for this one to go
 
     def __init__(self, startup: bool = False, serve_passkeys: bool = False):
@@ -1061,6 +1062,9 @@ class Controller(QObject):
         if self.status.state == 'unlocked':
             self._set_state('locked')
         background.run(lambda: self.vault.lock(session))
+        page = self._open_settings()
+        if page is not None:
+            page.stop_recording()
 
     def _timed_sync(self) -> None:
         """The half-hourly sync: not while a game is in front, as its bw calls take the processor
@@ -1357,6 +1361,7 @@ class Controller(QObject):
         page = window.show_settings()
         if opened:
             page.changed.connect(self._setting_changed)
+            page.recording_changed.connect(self._follow_hotkey_boxes)
 
     def _setting_changed(self, what: str) -> None:
         """Settings saved something: apply that, and nothing else. The rest is read as it is used."""
@@ -1391,8 +1396,45 @@ class Controller(QObject):
         self._keep('welcome', dialog)
 
     def apply_hotkeys(self, quiet: bool = False) -> None:
+        """Take the hotkeys as they are saved. When they are to be left free, they are still
+        tried, to find what another program holds, and let go again at once."""
         self.hotkey_problems = self.hotkeys.set(self.settings.hotkeys)
-        for problem in () if quiet else self.hotkey_problems.values():
+        self._hotkeys_free = self._leave_hotkeys_free()
+        if self._hotkeys_free:
+            self.hotkeys.clear()
+        if not quiet:
+            self._say_hotkey_problems(self.hotkey_problems.values())
+
+    def _leave_hotkeys_free(self) -> bool:
+        """Windows gives a registered hotkey to its holder, so a hotkey box could not record one of
+        Keytap's own. They are free while a box has the keyboard, and once Keytap is quitting."""
+        if self._quitting:
+            return True
+        page = self._open_settings()
+        try:
+            return page is not None and page.recording()
+        except RuntimeError:            # closed and deleted a moment ago
+            return False
+
+    def _follow_hotkey_boxes(self) -> None:
+        """Let the hotkeys go, or take them again, if that has changed."""
+        free = self._leave_hotkeys_free()
+        if free == self._hotkeys_free:
+            return
+        if free:
+            self.hotkeys.clear()
+            self._hotkeys_free = True
+            return
+        known = set(self.hotkey_problems.values())
+        self.apply_hotkeys(quiet=True)
+        page = self._open_settings()
+        if page is not None:
+            page.show_hotkey_problems()
+        if page is None or page.leaving:        # nothing else says what is newly wrong
+            self._say_hotkey_problems([p for p in self.hotkey_problems.values() if p not in known])
+
+    def _say_hotkey_problems(self, problems) -> None:
+        for problem in problems:
             self.toasts.show('A hotkey is not working', problem, error=True,
                              action=('Settings…', self.show_settings))
 
