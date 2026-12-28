@@ -3832,7 +3832,7 @@ def _paint_once(obj, region: QRegion) -> bool:
             look += obj.toolButtonStyle(), obj.arrowType(), kind.menu(obj) is None, obj.autoRaise()
         elif kind is QCheckBox:
             with mode_of(obj):
-                look += obj.property(_TICK), obj.checkState(), is_dark(), _switches(obj)    # drawn by SuiteStyle
+                look += obj.property(_TICK), obj.checkState(), is_dark(), glass_on(), _switches(obj)    # drawn by SuiteStyle
     kept = getattr(obj, _ONCE, None)
     if kept is None or kept[0] != look:
         kept = [look, 0, time.perf_counter(), None]
@@ -4036,7 +4036,7 @@ def _draw_once(widget, kind, ratio: float, x: float, y: float) -> tuple:
             p.drawImage(0, 0, picture)
             p.end()
             layers[above] = layers[above][0], layers[above][1] | spots
-    if not layers:                      # what is drawn is outside the window: a card scrolled away
+    if not layers and kind is QFrame:   # what is drawn is outside the window: a card scrolled away
         return ()
     layers = [picture for picture, _ in layers]
     at = QPointF(left - x, top - y)
