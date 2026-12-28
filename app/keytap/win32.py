@@ -33,6 +33,10 @@ user32.GetAncestor.argtypes = [HWND, wintypes.UINT]
 user32.GetAncestor.restype = HWND
 user32.EnumChildWindows.argtypes = [HWND, WNDENUMPROC, wintypes.LPARAM]
 user32.EnumChildWindows.restype = wintypes.BOOL
+user32.EnumThreadWindows.argtypes = [DWORD, WNDENUMPROC, wintypes.LPARAM]
+user32.EnumThreadWindows.restype = wintypes.BOOL
+user32.PostMessageW.argtypes = [HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostMessageW.restype = wintypes.BOOL
 user32.IsWindow.argtypes = [HWND]
 user32.IsWindow.restype = wintypes.BOOL
 user32.IsIconic.argtypes = [HWND]
@@ -94,6 +98,9 @@ VK_RWIN = 0x5C
 MODIFIER_KEYS = (VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN)
 
 WM_HOTKEY = 0x0312
+WM_CLOSE = 0x0010
+WM_COMMAND = 0x0111
+IDNO = 7
 WM_WTSSESSION_CHANGE = 0x02B1
 WM_POWERBROADCAST = 0x0218
 WTS_SESSION_LOCK = 0x7
@@ -374,6 +381,22 @@ def refresh_start_with_windows() -> None:
             import traceback
             traceback.print_exc()
     threading.Thread(target=refresh, name='keytap-sign-in', daemon=True).start()
+
+
+def close_system_dialogs() -> None:
+    """Cancel Windows' own boxes on this thread, which are no widgets of Qt's: a file dialog, and
+    what it asks on top (whether to replace a file, answered No)."""
+    def each(hwnd, _) -> bool:
+        name = ctypes.create_unicode_buffer(16)
+        user32.GetClassNameW(hwnd, name, 16)
+        if name.value == '#32770':
+            user32.PostMessageW(hwnd, WM_COMMAND, IDNO, 0)
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+        return True
+    try:
+        user32.EnumThreadWindows(kernel32.GetCurrentThreadId(), WNDENUMPROC(each), 0)
+    except (AttributeError, OSError, TypeError):
+        pass
 
 
 def watch_session(hwnd) -> bool:

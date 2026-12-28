@@ -39,7 +39,8 @@ from test_items import PASSWORD, FakeVault, vault_state  # noqa: E402
 BORROWED = ('delete_folder', 'unlocked', 'has_extras', 'load_extras', '_next_extra', '_take_extra', '_drop_extras',
             '_extras_outdated', '_take_items', '_changed', '_replace', '_vault_job', 'delete_item', 'sync',
             '_timed_sync', '_game_changed', '_sync_held_back', 'lock', '_open_settings', '_forget_vault', '_drop_pending',
-            '_unlocked', '_vault_ready', '_keep_logins', '_sync_passkeys', '_refresh_vault', '_quitting')
+            '_unlocked', '_vault_ready', '_keep_logins', '_sync_passkeys', '_refresh_vault', '_quitting',
+            '_close_windows', '_session_lost')
 ITEMS = 'list items'
 REST = ['list folders', 'list organizations', 'list collections', 'list items --trash', 'list items --archived']
 

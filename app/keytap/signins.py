@@ -237,6 +237,8 @@ class PasskeySignIns(QObject):
             if not job.verified and not self._windows_hello(job, job.passkey.who,
                                                             f'Sign in to {job.site} with your passkey from Keytap'):
                 raise job.refusal or Refusal(provider.NTE_USER_CANCELLED)
+            if not self.controller.unlocked:
+                raise Refusal(provider.NTE_USER_CANCELLED)      # locked while Windows Hello asked
             try:
                 return passkeys.answer(job.passkey, request, verified=True)
             except passkeys.PasskeyError as error:
@@ -282,7 +284,8 @@ class PasskeySignIns(QObject):
             elif what == 'password':
                 self._password(job)
             elif what == 'saved':
-                self.controller.toasts.show('Passkey saved', f'For {job.request.who} on {job.site}, '
+                self.controller.toasts.show('Passkey saved', '' if not self.controller.unlocked else
+                                            f'For {job.request.who} on {job.site}, '
                                             + (f'with your login {message}.' if message else 'as a new login.'))
                 self.controller.sync(quiet=True)
             elif what == 'cancelled' and job.card is not None:
@@ -346,6 +349,9 @@ class PasskeySignIns(QObject):
         if job.cancelled:
             return
         c = self.controller
+        if not c.unlocked:
+            job.refuse(provider.NTE_USER_CANCELLED)
+            return
         login = next((login for login in c.logins or [] if login.id == key.login_id), None)
         if login is not None and login.reprompt:
             # As in Bitwarden: a login that asks for the master password asks for it here too.

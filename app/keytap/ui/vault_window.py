@@ -1108,6 +1108,7 @@ class VaultWindow(QWidget):
         self.setWindowTitle('Keytap')
         self.setWindowIcon(icons.app_icon())
         self.setObjectName('vault')
+        self.setProperty('stays_on_lock', True)     # it shows the lock screen
         theme.frost(self)
         # Kikuzakura up close in the middle, under everything: it sways while the window is the one in use
         # (suitebloom.py). Drawn dark enough for the words over it, so it isn't dimmed under them.

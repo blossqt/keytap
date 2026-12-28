@@ -58,6 +58,7 @@ class SignInDialog(QDialog):
     def __init__(self, vault: Bitwarden, status: Status, parent=None):
         super().__init__(parent)
         theme.frost(self)
+        self.setProperty('stays_on_lock', True)     # holds nothing of the vault
         self.vault = vault
         self._console = None
         self.setWindowTitle('Sign in to Bitwarden')
@@ -939,6 +940,7 @@ class WelcomeDialog(QDialog):
         super().__init__(parent)
         theme.frost(self)
         theme.restyle(self, theme.card_style)
+        self.setProperty('stays_on_lock', True)     # holds nothing of the vault
         self.setWindowTitle('Keytap')
         self.setWindowIcon(icons.app_icon())
         self.setMinimumWidth(460)

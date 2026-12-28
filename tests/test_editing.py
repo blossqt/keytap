@@ -45,11 +45,12 @@ BORROWED = ('unlocked', 'load_extras', 'has_extras', '_next_extra', '_take_extra
             'delete_item', 'restore_item', 'archive_item', '_then_reread', 'move_item', 'set_collections',
             'add_attachment', 'save_attachment', 'delete_attachment', 'save_folder', 'delete_folder',
             'remember_generated', 'run_vault', 'reload', '_refresh_vault', '_sync_passkeys', '_keep_logins',
-            'new_login_for', '_quitting')
+            'new_login_for', '_quitting', '_session_lost')
 
 
 class Toasts:
     def __init__(self):
+        self._held = []             # news kept back during a game
         self.shown = []
 
     def show(self, title, text='', error=False, action=None):
@@ -489,9 +490,9 @@ class QuitTests(unittest.TestCase):
         self.fake = FakeVault()
         borrowed = ('quit', '_quitting', '_restarting', '_hide_inline', '_clear_clipboard', '_forget_vault',
                     '_drop_pending', 'copy', '_show_card', 'unlocked', '_open_settings',
-                    '_drop_extras')
+                    '_drop_extras', '_close_windows')
         c = self.c = type('Quitting', (QObject,), {name: vars(Controller)[name] for name in borrowed})()
-        c.vault, c.logins, c._copied = self.fake.vault, [], ''
+        c.vault, c.logins, c._copied, c.toasts = self.fake.vault, [], '', Toasts()
         c.items, c.trash, c.archive, c.collections, c.generated = [1], [2], [3], [4], [('made', 0)]
         c.folders, c.organizations, c._check, c._logins_key = {'f': 'F'}, {'o': 'O'}, (b's', b'h'), b'key'
         c.card, c._pending, c._generation, c._extras_edits = None, None, 0, 0
