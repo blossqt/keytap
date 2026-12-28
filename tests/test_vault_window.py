@@ -9,13 +9,18 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # Windows' own fonts: offscreen Qt otherwise has none, and draws every letter as a wide box.
 os.environ.setdefault('QT_QPA_FONTDIR', str(Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6.QtWidgets import QApplication, QLabel, QTextEdit  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialogButtonBox,  # noqa: E402
+                               QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
+                               QTextEdit, QWidget)
 
 app = QApplication.instance() or QApplication([])
 
@@ -327,6 +332,290 @@ class RememberTests(unittest.TestCase):
         self.assertEqual(items[0].text(), 'steam.exe  →  any login for steampowered.com')
         self.assertEqual(items[1].text(), 'notepad.exe  →  Bank')
         self.assertIn('no website', told[0], 'the Bank login has none')
+
+
+def settings_controller():
+    """A sample controller with what Settings asks of one."""
+    controller = sample_controller(list(LOGINS), {'g': 'Games', 'w': 'Work'})
+    settings = controller.settings
+    settings.links, settings.inline_muted, settings.sequence = {}, [], '{PASSWORD}'
+    settings.key_delay, settings.idle_minutes, settings.tray_shown = 10, 30, True
+    settings.compat_typing = settings.inline = settings.lock_with_windows = False
+    controller.hotkey_problems, controller.cli_version, controller.hello_supported = {}, '1.0', False
+    controller.passkey_status, controller.card = lambda: None, None
+    controller.show_welcome = controller.open_passkey_settings = lambda: None
+    controller.link_target = lambda value: next(
+        (login.name for login in controller.logins or [] if login.id == value), 'a login (unlock to see which)')
+    return controller
+
+
+def lock(controller) -> None:
+    """As Controller.lock leaves it: nothing of the vault left."""
+    controller.status.state, controller.unlocked = 'locked', False
+    controller.logins = controller.items = None
+
+
+def every_word(widget) -> str:
+    """All a page's widgets and list rows hold, shown or not."""
+    words = []
+    for part in [widget, *widget.findChildren(QWidget)]:
+        words += [part.toolTip(), part.accessibleName(), part.windowTitle()]
+        if isinstance(part, (QLabel, QLineEdit, QAbstractButton, QTextEdit)):
+            words.append(part.toPlainText() if isinstance(part, QTextEdit) else part.text())
+        if isinstance(part, QComboBox):
+            words += [part.itemText(i) for i in range(part.count())]
+        if isinstance(part, QListWidget):
+            for i in range(part.count()):
+                item = part.item(i)
+                words += [item.text(), item.toolTip(), str(item.data(Qt.UserRole))]
+    return '\n'.join(words)
+
+
+class SettingsPageTest(unittest.TestCase):
+    """Settings is a page of the vault window (2026-12)."""
+
+    def setUp(self):
+        from unittest import mock
+
+        from keytap.ui import dialogs
+        for patch in (mock.patch.object(dialogs.background, 'run'),
+                      mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.controller = settings_controller()
+        self.copied, self.locked = [], []
+        self.controller.copy = lambda value, label: self.copied.append(label)
+        self.controller.lock = lambda: self.locked.append(True)
+        self.window = VaultWindow(self.controller)
+        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.close)
+        self.window.show()
+        self.window.activateWindow()
+        app.processEvents()
+
+    def open(self):
+        page = self.window.show_settings()
+        self.finished, self.accepted = [], []
+        page.finished.connect(self.finished.append)
+        page.accepted.connect(lambda: self.accepted.append(True))
+        app.processEvents()
+        return page
+
+    def assert_left(self):
+        app.processEvents()
+        self.assertIsNone(self.window.settings_page)
+        self.assertIs(self.window.body.currentWidget(), self.window.pages)
+        self.assertEqual(self.window.body.count(), 1)
+        self.assertTrue(self.window.back_button.isHidden())
+        self.assertFalse(self.window.new_button.isHidden())
+
+    def test_it_opens_inside_the_window(self):
+        windows = [w for w in app.topLevelWidgets() if w.isVisible()]
+        height = self.window.body.y()
+        page = self.open()
+        self.assertFalse(page.isWindow())
+        self.assertIs(page.window(), self.window)
+        self.assertEqual([w for w in app.topLevelWidgets() if w.isVisible()], windows)
+        self.assertIs(self.window.body.currentWidget(), page)
+        self.assertEqual(page.geometry(), self.window.body.rect())
+        self.assertEqual(self.window.body.y(), height, 'the header keeps its height')
+        self.assertFalse(self.window.back_button.isHidden())
+        for button in (self.window.new_button, self.window.tools_button, self.window.sync_button,
+                       self.window.lock_button, self.window.settings_button):
+            self.assertTrue(button.isHidden())
+        self.assertTrue(page.isAncestorOf(app.focusWidget()), 'the keyboard is in Settings')
+        from keytap.ui import suitesettings
+        self.assertEqual(suitesettings.misaligned(self.window), [])
+
+    def test_back_cancel_and_esc_discard(self):
+        def cancel(page):
+            page.findChild(QDialogButtonBox).button(QDialogButtonBox.Cancel).click()
+
+        ways = {'back': lambda page: self.window.back_button.click(), 'cancel': cancel,
+                'esc': lambda page: QTest.keyClick(app.focusWidget(), Qt.Key_Escape),
+                'esc on Back': lambda page: QTest.keyClick(self.window.back_button, Qt.Key_Escape)}
+        for name, leave in ways.items():
+            with self.subTest(name):
+                page = self.open()
+                page._sequence.setText('{USERNAME}')
+                leave(page)
+                self.assert_left()
+                self.assertEqual((len(self.finished), self.accepted), (1, []))
+                self.assertEqual(self.controller.settings.sequence, '{PASSWORD}')
+                self.assertIs(app.focusWidget(), self.window.search)
+
+    def test_ok_and_enter_save(self):
+        def ok(page):
+            page.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+
+        def enter(page):
+            QTest.keyClick(page._sequence, Qt.Key_Return)
+
+        def enter_after_ok_had_the_keyboard(page):
+            page.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).setFocus()
+            enter_in = page._delay
+            enter_in.setFocus()
+            QTest.keyClick(enter_in, Qt.Key_Return)
+
+        for text, leave in (('{USERNAME}', ok), ('{TOTP}', enter), ('{TAB}', enter_after_ok_had_the_keyboard)):
+            with self.subTest(text):
+                page = self.open()
+                page._sequence.setText(text)
+                leave(page)
+                self.assert_left()
+                self.assertEqual(self.accepted, [True])
+                self.assertEqual(self.controller.settings.sequence, text)
+
+    def test_locking_underneath_keeps_settings_and_clears_the_vault(self):
+        self.controller.settings.links = {'game.exe': '2'}
+        page = self.open()
+        page._sequence.setText('{USERNAME}')
+        focused = app.focusWidget()
+        self.assertIn('Steam Community', every_word(page))
+        logins = self.controller.logins
+        for state in ('locked', 'unauthenticated'):             # a lock, then signing out
+            with self.subTest(state):
+                lock(self.controller)
+                self.controller.status.state = state
+                self.window.refresh()
+                app.processEvents()
+                self.assertNotIn('Steam Community', every_word(page))
+                self.assertIn('unlock to see which', page._links.item(0).text())
+        self.assertIs(self.window.body.currentWidget(), page)
+        self.assertIs(app.focusWidget(), focused, 'the keyboard stays in Settings')
+        self.assertEqual((self.window.list.count(), self.window.filters.count()), (0, 0))
+        self.assertNotIn('pw-', texts(self.window.details))
+        self.assertEqual(page._sequence.text(), '{USERNAME}')
+        self.controller.status.state, self.controller.unlocked = 'unlocked', True
+        self.controller.logins, self.controller.items = logins, []
+        self.window.refresh()
+        self.assertIn('Steam Community', page._links.item(0).text())
+        lock(self.controller)
+        self.window.refresh()
+        page.reject()
+        self.assert_left()
+        self.assertIs(app.focusWidget(), self.window.lock_page.password)
+
+    def test_the_vaults_shortcuts_are_off_meanwhile(self):
+        def press():
+            for key in (Qt.Key_P, Qt.Key_U, Qt.Key_L):
+                QTest.keyClick(app.focusWidget(), key, Qt.ControlModifier)
+
+        self.window.list.setFocus()
+        press()
+        self.assertEqual((self.copied, self.locked), (['password', 'username'], [True]))
+        page = self.open()
+        press()
+        self.assertEqual((self.copied, self.locked), (['password', 'username'], [True]))
+        hotkey = page.findChildren(QKeySequenceEdit)[0]
+        page.focusProxy().choose(1)
+        hotkey.setFocus()
+        app.processEvents()
+        QTest.keyClick(app.focusWidget(), Qt.Key_L, Qt.ControlModifier)
+        self.assertEqual(hotkey.keySequence().toString(), 'Ctrl+L')
+        page.reject()
+        self.window.list.setFocus()
+        press()
+        self.assertEqual(len(self.copied), 4)
+
+    def test_asking_again_keeps_what_was_changed(self):
+        page = self.open()
+        page._sequence.setText('{USERNAME}')
+        self.assertIs(self.window.show_settings(), page)
+        self.assertEqual(page._sequence.text(), '{USERNAME}')
+        self.assertEqual(self.window.body.count(), 2)
+
+    def test_closing_the_window_discards_it(self):
+        page = self.open()
+        page._sequence.setText('{USERNAME}')
+        self.window.close()
+        self.assert_left()
+        self.assertEqual((len(self.finished), self.accepted), (1, []))
+        self.assertEqual(self.controller.settings.sequence, '{PASSWORD}')
+
+    def test_unlock_goes_to_the_lock_screen_with_no_card(self):
+        lock(self.controller)
+        self.controller.hello_on = lambda: True
+        asked = []
+        self.controller.unlock_in = lambda page, password: asked.append((page, password))
+        self.window.refresh()
+        page = self.open()
+        next(b for b in page.findChildren(QPushButton) if b.text() == 'Unlock…').click()
+        self.assert_left()
+        self.assertEqual(asked, [(self.window.lock_page, None)])
+
+    def test_enter_on_cancel_cancels(self):
+        page = self.open()
+        page._sequence.setText('{USERNAME}')
+        cancel = page.findChild(QDialogButtonBox).button(QDialogButtonBox.Cancel)
+        cancel.setFocus()
+        QTest.keyClick(cancel, Qt.Key_Return)
+        self.assert_left()
+        self.assertEqual((self.accepted, self.controller.settings.sequence), ([], '{PASSWORD}'))
+
+    def test_unlock_brings_back_a_card_that_waits(self):
+        lock(self.controller)
+        self.controller.hello_on = lambda: True
+        back, asked = [], []
+        self.controller.card = SimpleNamespace(bring_back=lambda: back.append(True))
+        self.controller.unlock_in = lambda *a: asked.append(a)
+        self.window.refresh()
+        page = self.open()
+        next(b for b in page.findChildren(QPushButton) if b.text() == 'Unlock…').click()
+        self.assertEqual((back, asked), ([True], []), 'what waits on that card would be dropped')
+
+    def test_an_item_of_the_health_report_is_not_left_behind_it(self):
+        from keytap.ui.tools import HealthWindow
+        self.open()
+        self.controller.show_vault = lambda: None
+        self.controller._windows = {'vault': self.window}
+        entry = QListWidgetItem()
+        entry.setData(Qt.UserRole, '1')
+        HealthWindow._open(SimpleNamespace(controller=self.controller), entry)
+        self.assert_left()
+        self.assertEqual(self.window.details.item.id, '1')
+
+    def test_the_controller_opens_it_without_windows_hello(self):
+        from unittest import mock
+
+        from keytap import app as keytap_app
+        controller = settings_controller()
+        lock(controller)
+        c = keytap_app.Controller.__new__(keytap_app.Controller)
+        c.__dict__.update({name: value for name, value in vars(controller).items()
+                           if not hasattr(keytap_app.Controller, name)})
+        c.status, c.logins, c.items, c._windows = controller.status, None, None, {}
+        c.hello_on = lambda: True
+        c.load_extras, c.unlock_in = mock.Mock(), mock.Mock()
+        c.apply_hotkeys, c.apply_inline, c._update_tray = mock.Mock(), mock.Mock(), mock.Mock()
+        timer = mock.Mock()                             # Windows Hello's wait, held back
+        with mock.patch.object(keytap_app, 'bring_up', lambda w: w.show()), \
+                mock.patch.object(keytap_app, 'QTimer', timer):
+            c.show_settings()
+            window = c._windows['vault']
+            self.addCleanup(window.close)
+            self.assertIsInstance(window, VaultWindow)
+            page = window.settings_page
+            c.show_settings()                               # again: the same page, wired once
+            self.assertIs(window.settings_page, page)
+            c.show_vault()                                  # only brings it up
+            self.assertIs(window.settings_page, page)
+        timer.singleShot.assert_not_called()
+        c.load_extras.assert_called()
+        page.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        for wired in (c.apply_hotkeys, c.apply_inline, c._update_tray):
+            wired.assert_called_once_with()
+        window.close()
+        # Settings opened over the lock screen before Windows Hello comes up: it stays away.
+        c._windows = {}
+        with mock.patch.object(keytap_app, 'bring_up', lambda w: w.show()), \
+                mock.patch.object(keytap_app, 'QTimer', timer):
+            c.show_vault()
+            self.addCleanup(c._windows['vault'].close)
+            c.show_settings()
+        timer.singleShot.assert_called_once()
+        timer.singleShot.call_args.args[1]()
+        c.unlock_in.assert_not_called()
 
 
 def filter_rows(filters) -> list[str]:

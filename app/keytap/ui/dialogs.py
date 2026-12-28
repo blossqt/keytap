@@ -1,4 +1,5 @@
-"""Keytap's ordinary windows: signing in to Bitwarden, settings, and how it works."""
+"""Keytap's ordinary windows: signing in to Bitwarden and how it works - and settings, a page of
+the vault window."""
 
 from __future__ import annotations
 
@@ -15,7 +16,6 @@ from .. import __version__, background, hotkeys, matching, sequence, win32
 from ..settings import IDLE_CHOICES
 from ..vault import SERVERS, Bitwarden, Status
 from . import icons, suitesettings, theme
-from .suitebloom import Blossom
 from .suitesettings import SMALL, form, framed, group, label, note, section, switch
 
 
@@ -181,16 +181,19 @@ class SettingsDialog(QDialog):
     STATES = {'missing': "Bitwarden's command-line tool is missing", 'checking': 'Starting…',
               'unauthenticated': 'Not signed in to Bitwarden', 'locked': 'Locked', 'unlocked': 'Unlocked'}
 
-    def __init__(self, controller, parent=None):
+    def __init__(self, controller, parent):
         super().__init__(parent)
-        theme.frost(self)
-        self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 1), strength=(0.95, 0.62))
+        # A page of the vault window, not a window of its own: its glass and flower show behind.
+        self.setWindowFlags(Qt.Widget)
         self.controller = controller
         self.settings = controller.settings
-        self.setWindowTitle('Keytap settings')
-        self.setWindowIcon(icons.app_icon())
         frame = suitesettings.SettingsFrame(self, icons.render_app_icon(28))
-        frame.pages.currentChanged.connect(self.blossom.turned)
+        self.setMinimumSize(0, 0)               # the vault window's smallest size is smaller
+        self.layout().setContentsMargins(12, 12, 12, 12)     # as the vault's panes
+        # The window under it paints the ground already: painted again, it showed twice on glass.
+        theme.restyle(self, lambda: suitesettings.style() + 'QWidget#settings { background: transparent; }')
+        self.setFocusProxy(frame.nav)
+        self.pages = frame.pages
         pages = iter(self.PAGES)
 
         # ---------------------------------------------------------------- general
@@ -203,7 +206,7 @@ class SettingsDialog(QDialog):
         self._lock = self._sync = None
         if status.state in ('locked', 'unlocked'):
             self._lock = QPushButton('Lock now' if controller.unlocked else 'Unlock…')
-            self._lock.clicked.connect(lambda: (self.reject(), controller._lock_or_unlock()))
+            self._lock.clicked.connect(self._lock_or_unlock)
             row.addWidget(self._lock)
             self._sync = QPushButton('Sync now')
             self._sync.setEnabled(controller.unlocked)
@@ -422,6 +425,23 @@ class SettingsDialog(QDialog):
         bottom.addStretch(1)
         bottom.addWidget(buttons)
         frame.footer(bottom)
+
+    def keyPressEvent(self, event):
+        # Enter is OK, as in a window: Qt forgets a dialog's default button once it is a page.
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not event.modifiers() & ~Qt.KeypadModifier:
+            self.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
+        else:
+            super().keyPressEvent(event)
+
+    def _lock_or_unlock(self) -> None:
+        window, controller = self.window(), self.controller
+        self.reject()                           # back to the vault, or its lock screen
+        if controller.unlocked:
+            controller.lock()
+        elif controller.card is not None:       # asked already, for something waiting on it
+            controller.card.bring_back()
+        elif controller.hello_on() and window.lock_page.button.isEnabled():     # not one under way
+            controller.unlock_in(window.lock_page, None)    # that screen is the card: no other one
 
     def refresh(self) -> None:
         """What is shown of the vault, as it is now (locked meanwhile, say). Choices not saved yet stay."""
