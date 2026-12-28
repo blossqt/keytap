@@ -62,6 +62,7 @@ class LazyTests(unittest.TestCase):
         c.hello_on = lambda: False
         c._set_state = lambda state: (setattr(c, 'status', Status(state, 'test@example.com', '')), c._refresh_vault())
         c._hide_inline = c._clear_clipboard = lambda: None
+        c.inline = None
         c._syncer = SimpleNamespace(start=lambda: None, stop=lambda: None)
         for name in ('show_settings', 'show_sign_in', 'unlock_in', 'confirm', 'copy'):
             setattr(c, name, lambda *a, **k: None)

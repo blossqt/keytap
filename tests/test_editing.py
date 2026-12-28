@@ -498,7 +498,7 @@ class QuitTests(unittest.TestCase):
         c.card, c._pending, c._generation, c._extras_edits = None, None, 0, 0
         self.forgotten = []
         c._windows = {'vault': SimpleNamespace(_forget=lambda: self.forgotten.append(True))}
-        nothing = SimpleNamespace(take_escape=lambda on: None, clear=lambda: None, stop=lambda: None,
+        nothing = SimpleNamespace(take_escape=lambda on: None, clear=lambda: None, stop=lambda: None, forget=lambda: None,
                                   isVisible=lambda: False)
         c.hotkeys = c.fields = c._syncer = c._inline_watch = c.inline = c.tray = nothing
         self.closed = []
