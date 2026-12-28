@@ -152,6 +152,26 @@ class VaultWindowTest(unittest.TestCase):
         self.select('Bank')
         self.assertNotIn('me', texts(self.window.details).split('\n'))
 
+    def test_locking_releases_sidebar_text_and_pictures(self):
+        from unittest.mock import patch
+        from keytap.ui import suitesettings, suitetheme
+        from PySide6.QtCore import QRect
+        from PySide6.QtGui import QPainter, QPixmap
+        from PySide6.QtWidgets import QStyleOptionViewItem
+        view = self.window.filters
+        option = QStyleOptionViewItem()
+        option.widget, option.rect = view, QRect(0, 0, 240, 44)
+        image = QPixmap(option.rect.size())
+        with patch.object(suitetheme, 'glass_on', return_value=True), QPainter(image) as painter:
+            view.itemDelegate().paint(painter, option, view.model().index(10, 0))
+        self.assertTrue(any(key[0] == 'Games' for key in suitesettings._rows))
+        self.controller.unlocked = False
+        self.controller.logins = None
+        self.controller.status.state = 'locked'
+        self.window.refresh()
+        self.assertFalse(any(key[0] == 'Games' for key in suitesettings._rows))
+        self.assertFalse(any('Games' in key for key in suitetheme._rises))
+
     def test_locking_clears_the_window(self):
         self.select('GitHub')
         self.controller.unlocked = False

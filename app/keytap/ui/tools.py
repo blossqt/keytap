@@ -35,7 +35,7 @@ def _dim(text: str) -> QLabel:
 def _button(text: str, glyph: str = '', primary: bool = False) -> QPushButton:
     button = QPushButton(text)
     if glyph:
-        button.setIcon(QIcon(icons.glyph(glyph, theme.ON_ACCENT if primary else theme.colors().text, 16, 1.7)))
+        button.setIcon(QIcon(icons.glyph(glyph, theme.primary_ink() if primary else theme.colors().text, 16, 1.7)))
     if primary:
         button.setProperty('role', 'primary')
     button.setCursor(Qt.PointingHandCursor)

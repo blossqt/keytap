@@ -1,4 +1,4 @@
 """Keytap: press a key in any app and it types your Bitwarden login there."""
 
-__version__ = "0.2.75"
+__version__ = "0.2.76"
 APP_NAME = "Keytap"

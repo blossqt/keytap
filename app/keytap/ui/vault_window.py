@@ -563,7 +563,7 @@ class Details(QScrollArea):
 
         def button(text: str, glyph: str, name: str, primary: bool = False, tip: str = '') -> QPushButton:
             made = QPushButton(text)
-            made.setIcon(QIcon(icons.glyph(glyph, theme.ON_ACCENT if primary else theme.colors().text, 16, 1.7)))
+            made.setIcon(QIcon(icons.glyph(glyph, theme.primary_ink() if primary else theme.colors().text, 16, 1.7)))
             made.setCursor(Qt.PointingHandCursor)
             if primary:
                 made.setProperty('role', 'primary')
@@ -1177,7 +1177,7 @@ class VaultWindow(QWidget):
 
         self.new_button = QPushButton('New')
         self.new_button.setProperty('role', 'primary')
-        self.new_button.setIcon(QIcon(icons.glyph('plus', theme.ON_ACCENT, 16, 2)))
+        self.new_button.setIcon(QIcon(icons.glyph('plus', theme.primary_ink(), 16, 2)))
         self.new_button.setCursor(Qt.PointingHandCursor)
         self.new_button.setToolTip('New item (Ctrl+N)')
         menu = QMenu(self.new_button)
@@ -1341,6 +1341,10 @@ class VaultWindow(QWidget):
         self._shown = None
         self._waiting = None
         self.search.clear()
+        # Sidebar pictures are keyed by the full folder name and count. Clearing
+        # the list alone leaves those keys and their text metrics in this process.
+        suitesettings._rows.clear()
+        theme.suitetheme._rises.clear()
 
     def _needing(self, parts: tuple[str, ...], then, anyway: bool = False) -> bool:
         """Whether then() has to wait for those parts of the vault: it runs once they are here

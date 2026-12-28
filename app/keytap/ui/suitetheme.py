@@ -67,13 +67,14 @@ from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QEvent, QObject, Q
 from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QImage, QImageIOHandler, QImageReader, QLinearGradient,
                            QFontMetricsF, QPainter, QPainterPath, QPalette, QPen, QPixmap, QRegion,
                            QTextLayout, QTransform)
-from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QCheckBox,
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QAbstractSpinBox, QApplication, QCheckBox,
+                               QComboBox, QSlider,
                                QDialog, QFrame, QGraphicsEffect, QLabel,
                                QGraphicsOpacityEffect, QLineEdit, QMainWindow, QMenuBar, QProgressBar, QProxyStyle,
                                QPushButton, QStackedWidget, QStatusBar, QStyle, QToolBar, QToolButton, QVBoxLayout, QWidget)
 
 __all__ = ['ACCENT', 'ACCENT_HOVER', 'ON_ACCENT', 'ROSE', 'SuiteStyle', 'install', 'Colors', 'is_dark', 'mode_of', 'in_mode', 'FLOWER_READ', 'veil',
-           'colors', 'ink', 'Words', 'words', 'draw_words', 'colors_at', 'font', 'serif', 'paint_shadow', 'card_style', 'panel_css', 'panel_fill', 'GLASS_RADIUS',
+           'colors', 'ink', 'Words', 'words', 'draw_words', 'colors_at', 'font', 'serif', 'paint_shadow', 'card_style', 'primary_ink', 'panel_css', 'panel_fill', 'GLASS_RADIUS',
            'glass_on', 'frost', 'paint_glass', 'css', 'fade_in', 'LOOKS', 'look',
            'glass_clear', 'CLEAR_DEFAULT', 'CLEAR_FORMER_MOST',
            'motion_on', 'forget_retired_choices', 'MODES', 'mode', 'set_mode', 'app_mode', 'restyle',
@@ -177,9 +178,10 @@ class SuiteStyle(QProxyStyle):
 
     def polish(self, target):
         out = super().polish(target)
+        if isinstance(target, _WHEEL_VALUES):
+            target.installEventFilter(_wheels())
         if isinstance(target, QAbstractScrollArea):
-            # The wheel's glide (_Wheels) listens to scroll areas' viewports only: on the whole app
-            # it heard every event of every widget, a Python call each (2026-12-20).
+            # Listen only on viewports and value controls, not every widget in the app.
             try:
                 target.viewport().installEventFilter(_wheels())
             except RuntimeError:                # one being put together or taken apart
@@ -1435,20 +1437,25 @@ def paint_glass(painter, rect, radius: float = GLASS_RADIUS, fill: QColor | None
     painter.restore()
 
 
+def primary_ink() -> str:
+    """Foreground for icons and labels on the primary button fill."""
+    return '#701836' if is_dark() else '#ffffff'
+
+
 def card_style() -> str:
-    """Stylesheet for the inputs and buttons that sit on a card: glassy, lit from above. Set it with
+    """Stylesheet for the inputs and buttons that sit on a card: with soft fills and a distinct primary action. Set it with
     restyle(), so it follows light or dark."""
     c = colors()
     text, dim, chip, border = c.text.name(), c.dim.name(), css(c.chip), css(c.border)
     edge = c.edge.name()
     dark = is_dark()
-    shine = css(QColor(255, 255, 255, 26 if dark else 170))
-    # 21st.dev's Texture Button: a darker ring, a bright line along the top, and a face shading
-    # down from light - lifted, as if it could be pressed in.
-    ring, ring_low = (css(QColor(255, 255, 255, 30)), css(QColor(0, 0, 0, 90))) if dark else \
-        (css(QColor(0, 0, 0, 34)), css(QColor(0, 0, 0, 58)))
-    face_top, face_low = (css(QColor(255, 255, 255, 30)), css(QColor(255, 255, 255, 10))) if dark else \
-        (css(QColor(255, 255, 255, 150)), css(QColor(236, 236, 240, 90)))
+    face = '#413943' if dark else '#f1edf1'
+    hover = '#55434f' if dark else '#f9dfe8'
+    down = '#64364d' if dark else '#f6c9d8'
+    focus = ACCENT if dark else ROSE
+    action, label = (ACCENT if dark else ROSE), primary_ink()
+    action_hover = '#ffe5eb' if dark else '#aa194d'
+    action_down = '#f7b1c6' if dark else '#901341'
     controls = f"""
         QLineEdit {{
             color: {text}; placeholder-text-color: {dim}; background: {chip}; border: 1px solid {border};
@@ -1457,32 +1464,26 @@ def card_style() -> str:
         }}
         QLineEdit:focus {{ border: 1px solid {edge}; }}
         QPushButton {{
-            color: {text}; border: 1px solid {ring}; border-bottom-color: {ring_low};
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {shine}, stop:0.08 {face_top},
-                                        stop:1 {face_low});
-            border-radius: 10px; padding: 6px 16px;
+            color: {text}; background: {face}; border: 1px solid transparent;
+            border-radius: 14px; padding: 6px 16px;
         }}
-        QPushButton:hover {{
-            border-color: {edge};
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {shine}, stop:0.08 {face_low},
-                                        stop:1 {face_top});
-        }}
-        QPushButton:pressed {{ background: {face_low}; }}
+        QPushButton:hover {{ background: {hover}; }}
+        QPushButton:pressed {{ background: {down}; }}
         QPushButton[role="primary"] {{
-            color: {ON_ACCENT}; border: 1px solid {edge}; border-bottom-color: {ROSE}; font-weight: 600;
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #fff8fa, stop:0.08 #ffe4eb, stop:1 #ffc2d1);
+            background: {action}; color: {label}; font-weight: 600;
         }}
-        QPushButton[role="primary"]:hover {{
-            background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #fff6f9, stop:0.5 {ACCENT_HOVER},
-                                        stop:1 #ffd3de);
+        QPushButton[role="primary"]:hover {{ background: {action_hover}; }}
+        QPushButton[role="primary"]:pressed {{ background: {action_down}; }}
+        QPushButton:checked {{ color: #701836; background: {ACCENT}; font-weight: 600; }}
+        QPushButton:disabled, QPushButton[role="primary"]:disabled {{
+            background: {chip}; color: {dim}; border-color: {border};
         }}
-        QPushButton[role="primary"]:pressed {{ background: {ACCENT}; }}
-        QPushButton:checked {{ color: {ON_ACCENT}; background: {ACCENT}; border: 1px solid {edge}; font-weight: 600; }}
-        QPushButton:disabled {{ color: {dim}; }}
-        QPushButton[role="primary"]:disabled {{ color: {ON_ACCENT}; background: {chip}; border: 1px solid {border}; }}
         QToolButton {{ color: {dim}; background: transparent; border: 1px solid transparent;
-                       border-radius: 8px; padding: 0px 8px 2px 8px; }}
-        QToolButton:hover {{ color: {text}; border: 1px solid {edge}; }}
+                       border-radius: 10px; padding: 0px 8px 2px 8px; }}
+        QToolButton:hover {{ color: {text}; background: {hover}; }}
+        QToolButton:pressed {{ background: {down}; }}
+        QPushButton:focus, QToolButton:focus {{ border-color: {focus}; }}
+        QPushButton[role="primary"]:focus {{ border-color: {text}; }}
     """
     return f"""
         QLabel {{ color: {text}; background: transparent; }}
@@ -3781,6 +3782,9 @@ def stop_animation(animation) -> None:
 SCROLL_MS = 150              # a wheel notch's scroll glides this long (the next one picks it up from where it is)
 
 
+_WHEEL_VALUES = (QSlider, QAbstractSpinBox, QComboBox)
+
+
 class _Wheels(QObject):
     """Every scroll area's mouse wheel, gliding: Qt jumps a notch's 60 px at once. The distance is
     Qt's own (lines a notch times the bar's step); only the getting there is animated. A touchpad's
@@ -3788,7 +3792,23 @@ class _Wheels(QObject):
     with nothing to scroll that way - the wheel then goes on to what holds it, as it would."""
 
     def eventFilter(self, obj, event):
-        if event.type() != QEvent.Wheel or not motion_on():
+        if event.type() != QEvent.Wheel:
+            return False
+        if isinstance(obj, _WHEEL_VALUES):
+            # Settings can also live inside a launcher's page stack.
+            parent = obj
+            while parent is not None and parent.objectName() != 'settings':
+                if parent.isWindow():
+                    return False
+                parent = parent.parentWidget()
+            if parent is None:
+                return False
+            # Skip the control's wheelEvent even after a click gave it focus.
+            # Qt passes an ignored wheel to the parent with its original deltas.
+            # An open combo's list has its own viewport and still scrolls.
+            event.ignore()
+            return True
+        if not motion_on():
             return False
         area = obj.parent() if isinstance(obj, QWidget) else None
         if not isinstance(area, QAbstractScrollArea) or obj is not area.viewport():
