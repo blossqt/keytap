@@ -685,6 +685,7 @@ class HealthWindow(_Window):
         self.controller.show_vault()
         window = self.controller._windows.get('vault')
         if window is not None and item_id:
+            window.close_settings()             # it would cover the item
             window.show_item(str(item_id))
 
 

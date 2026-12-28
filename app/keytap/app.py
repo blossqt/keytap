@@ -36,7 +36,7 @@ from .signins import PasskeySignIns, Relay
 from .suitetray import SuiteTray
 from .vault import Bitwarden, Login, NotSignedIn, Status, VaultError
 from .ui import icons, theme
-from .ui.dialogs import SettingsDialog, SignInDialog, WelcomeDialog, bring_up
+from .ui.dialogs import SignInDialog, WelcomeDialog, bring_up
 from .ui.inline import InlineMenu
 from .ui.picker import Picker
 from .ui.toast import ToastStack
@@ -1321,7 +1321,7 @@ class Controller(QObject):
             return False
         return True
 
-    def show_vault(self) -> None:
+    def show_vault(self, ask_hello: bool = True) -> None:
         """Keytap's own window: the vault, or its lock screen."""
         if self._bring_back('vault'):
             self._refresh_vault()
@@ -1330,29 +1330,33 @@ class Controller(QObject):
         self._keep('vault', VaultWindow(self))
         self.load_extras()               # the logins show at once, the rest as it arrives
         window = self._windows.get('vault')
-        if window is not None and self.status.state == 'locked' and self.hello_on():
+        if ask_hello and window is not None and self.status.state == 'locked' and self.hello_on():
             # Opened by hand while locked: straight to Windows Hello, as Bitwarden's app does.
             QTimer.singleShot(300, lambda: self.unlock_in(window.lock_page, None)
-                              if window.pages.currentWidget() is window.lock_page else None)
+                              if window.pages.currentWidget() is window.lock_page
+                              and window.settings_page is None else None)     # Settings opened since
 
     def _refresh_vault(self) -> None:
-        """Every open window that shows something of the vault, as it is now."""
-        for name in ('vault', 'settings'):
-            window = self._windows.get(name)
-            if window is not None:
-                try:
-                    window.refresh()
-                except RuntimeError:            # closed and deleted a moment ago
-                    self._windows.pop(name, None)
+        """The vault window, and Settings if it is open there, as things are now."""
+        window = self._windows.get('vault')
+        if window is not None:
+            try:
+                window.refresh()
+            except RuntimeError:            # closed and deleted a moment ago
+                self._windows.pop('vault', None)
 
     def show_settings(self) -> None:
-        if self._bring_back('settings'):
+        """Settings, a page of the vault window."""
+        self.show_vault(ask_hello=False)     # not asked to unlock: no Windows Hello over Settings
+        window = self._windows.get('vault')
+        if window is None:
             return
-        dialog = SettingsDialog(self)
-        dialog.accepted.connect(self.apply_hotkeys)
-        dialog.accepted.connect(self.apply_inline)
-        dialog.accepted.connect(self._update_tray)
-        self._keep('settings', dialog)
+        opened = window.settings_page is None
+        page = window.show_settings()
+        if opened:
+            page.accepted.connect(self.apply_hotkeys)
+            page.accepted.connect(self.apply_inline)
+            page.accepted.connect(self._update_tray)
 
     def show_welcome(self, first: bool = False) -> None:
         if self._bring_back('welcome'):

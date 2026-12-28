@@ -20,6 +20,9 @@ archive, move to an organization, attach files to or delete it. Tools holds the
 generator, Send, the vault's health report, and export and import. While the
 vault is locked the window shows Bitwarden's lock screen instead, and locking -
 by hand, when idle, or with Windows - clears every item off it at once.
+
+Settings (ui/dialogs.py) is a page of this window too, over the vault or the lock
+screen, which go on keeping up underneath.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from .. import items as kinds
 from .. import totp
 from ..items import CARD, IDENTITY, LOGIN, NOTE, SSH_KEY, Item
 from . import icons, suitesettings, theme
+from .dialogs import SettingsDialog
 from .suitebloom import Blossom
 
 DOTS = '•' * 12           # the same length whatever the password's, which a screen would otherwise give away
@@ -940,7 +944,8 @@ class _LockPage(QWidget):
         self.message.setText(message)
         self.message.setVisible(bool(message))
         self.password.selectAll()
-        self.password.setFocus()
+        if not self.parentWidget() or not self.parentWidget().isHidden():   # hidden under Settings
+            self.password.setFocus()
 
     def finish(self) -> None:
         self.succeeded = True
@@ -1092,8 +1097,12 @@ class VaultWindow(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         outer.addWidget(self._header())
+        # The vault's own pages, and Settings over them while it is asked for.
+        self.body = theme.Pages()
+        outer.addWidget(self.body, 1)
         self.pages = theme.Pages()
-        outer.addWidget(self.pages, 1)
+        self.body.addWidget(self.pages)
+        self.settings_page = None
 
         self.lock_page = _LockPage()
         self.lock_page.submitted.connect(lambda password: controller.unlock_in(self.lock_page, password))
@@ -1103,12 +1112,14 @@ class VaultWindow(QWidget):
         for page in (self.vault_page, self.lock_page, self.notice):
             self.pages.addWidget(page)
 
+        self._shortcuts = []                        # the vault's: off while Settings shows
         for keys, action in (('Ctrl+F', self._focus_search), ('Ctrl+U', lambda: self._copy_part('username')),
                              ('Ctrl+P', lambda: self._copy_part('password')),
                              ('Ctrl+T', lambda: self._copy_part('totp')), ('Ctrl+L', lambda: controller.lock()),
                              ('Ctrl+R', lambda: controller.sync()), ('Ctrl+N', lambda: self.new_item(LOGIN)),
                              ('Ctrl+E', lambda: self._on_current('edit'))):
-            QShortcut(QKeySequence(keys), self).activated.connect(action)
+            self._shortcuts.append(QShortcut(QKeySequence(keys), self))
+            self._shortcuts[-1].activated.connect(action)
         QShortcut(QKeySequence.Delete, self.list, context=Qt.WidgetShortcut).activated.connect(
             lambda: self._on_current('delete_forever' if self._filter()[0] == 'trash' else 'delete'))
         suitesettings.shortcut_sheet(self, 'Keytap', self._shortcut_groups)
@@ -1159,6 +1170,14 @@ class VaultWindow(QWidget):
         column.setSpacing(16)                       # a serif title and the line under it: 16, as everywhere
         row = QHBoxLayout()
         row.setSpacing(12)
+        row.addStrut(34)                            # its buttons' height, shown or not (Settings)
+        self.back_button = QPushButton('‹  Back')
+        self.back_button.setToolTip('Back (Esc)')
+        self.back_button.setAccessibleName('Back')
+        self.back_button.setCursor(Qt.PointingHandCursor)
+        self.back_button.clicked.connect(lambda: self.close_settings())
+        self.back_button.hide()
+        row.addWidget(self.back_button)
         logo = QLabel()
         logo.setPixmap(icons.render_app_icon(30))
         row.addWidget(logo)
@@ -1171,6 +1190,8 @@ class VaultWindow(QWidget):
         under = QHBoxLayout()
         under.setSpacing(0)
         under.addSpacing(logo.sizeHint().width() + row.spacing())     # starts under the title
+        self._under, self._indent = under, under.itemAt(0).spacerItem()
+        self._title_indent = self._indent.sizeHint().width()
         self.account = _label('', 9, role='dim')
         under.addWidget(self.account, 1)
         column.addLayout(under)
@@ -1208,6 +1229,7 @@ class VaultWindow(QWidget):
         settings = self._tool('sliders', 'Settings', lambda: self.controller.show_settings())
         for button in (self.tools_button, self.sync_button, self.lock_button, settings):
             row.addWidget(button)
+        self.settings_button = settings
         return bar
 
     @staticmethod
@@ -1292,6 +1314,67 @@ class VaultWindow(QWidget):
         self._fit_panes()
         super().resizeEvent(event)
 
+    # ------------------------------------------------------------------ settings
+
+    def show_settings(self):
+        """Settings, as a page over the vault or its lock screen. Shown already, it is left as it
+        is, with what has been changed. The page (a SettingsDialog)."""
+        if self.settings_page is None:
+            page = self.settings_page = SettingsDialog(self.controller, self)
+            page.finished.connect(lambda _: self._settings_closed())
+            page.pages.currentChanged.connect(self.blossom.turned)
+            self.body.addWidget(page)
+            self._header_for_settings(True)
+            self.body.setCurrentWidget(page)
+        self.settings_page.setFocus()
+        return self.settings_page
+
+    def close_settings(self) -> None:
+        """Leave Settings with nothing saved."""
+        if self.settings_page is not None:
+            self.settings_page.reject()
+
+    def _settings_closed(self) -> None:
+        """OK, Cancel, Back or Esc: back to what was under it."""
+        page, self.settings_page = self.settings_page, None
+        if page is None:
+            return
+        self.body.setCurrentWidget(self.pages)
+        self.body.removeWidget(page)
+        page.deleteLater()
+        self._header_for_settings(False)
+        if self.pages.currentWidget() is self.vault_page:
+            self.search.setFocus()
+        elif self.pages.currentWidget() is self.lock_page:
+            self.lock_page.password.setFocus()
+
+    def _header_for_settings(self, on: bool) -> None:
+        self.back_button.setVisible(on)
+        for button in (self.new_button, self.tools_button, self.sync_button, self.lock_button,
+                       self.settings_button):
+            button.setVisible(not on)
+        for shortcut in self._shortcuts:
+            shortcut.setEnabled(not on)             # Ctrl+P would copy a password unseen
+        # the account stays under the title, which Back pushes along
+        back = self.back_button.sizeHint().width() + 12 if on else 0
+        self._indent.changeSize(self._title_indent + back, 0)
+        self._under.invalidate()
+        self._dim_flower(on)
+
+    def _dim_flower(self, on: bool) -> None:
+        """The flower fades under Settings' words, small ones straight on the glass among them."""
+        flower = self.blossom
+        flower._dims, flower._words, flower._picture_key = on, (), None
+        flower.turned()
+        self.update()
+
+    def keyPressEvent(self, event):
+        # Settings takes Esc itself while it has the keyboard; this is for the header's Back.
+        if self.settings_page is not None and event.key() == Qt.Key_Escape and not event.modifiers():
+            self.close_settings()
+            return
+        super().keyPressEvent(event)
+
     # ------------------------------------------------------------------ keeping up with the vault
 
     def refresh(self) -> None:
@@ -1301,10 +1384,13 @@ class VaultWindow(QWidget):
         self.account.setText(controller.status.email or 'Bitwarden auto-type')
         for button in (self.sync_button, self.lock_button, self.new_button, self.tools_button):
             button.setEnabled(controller.unlocked)
+        if self.settings_page is not None:
+            self.settings_page.refresh()                # login names go with the lock
         if controller.unlocked:
             if self.pages.currentWidget() is not self.vault_page:
                 self.pages.setCurrentWidget(self.vault_page)
-                self.search.setFocus()
+                if self.settings_page is None:          # not taken from Settings
+                    self.search.setFocus()
             self._fill_filters()
             self._fill_list()
             self._go_on()
@@ -1314,7 +1400,8 @@ class VaultWindow(QWidget):
             if self.pages.currentWidget() is not self.lock_page:
                 self.lock_page.reset(controller.status.email, hello=controller.hello_on())
                 self.pages.setCurrentWidget(self.lock_page)
-            self.lock_page.password.setFocus()
+            if self.settings_page is None:
+                self.lock_page.password.setFocus()
         elif state == 'unauthenticated':
             self.notice.say('Sign in to Bitwarden', 'Requires Bitwarden\'s '
                             'command-line tool, signed in on this PC.', 'Sign in…', controller.show_sign_in)
@@ -1739,6 +1826,7 @@ class VaultWindow(QWidget):
         return super().eventFilter(watched, event)
 
     def closeEvent(self, event):
+        self.close_settings()     # as closing its own window did
         self._forget()            # nothing of the vault stays in a closed window
         super().closeEvent(event)
 

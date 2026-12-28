@@ -10,6 +10,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 os.environ.update(QT_QPA_PLATFORM='offscreen', SUITE_MOTION='1')
@@ -131,7 +132,7 @@ class BlossomTest(unittest.TestCase):
 
 class SettingsTest(unittest.TestCase):
     def dialog(self, **values):
-        """The settings window of a stand-in controller, its settings the ones given over these."""
+        """The Settings page of a stand-in controller, its settings the ones given over these."""
         controller = mock.MagicMock()
         controller.unlocked = False
         controller.status = Status('locked', 'sakura@example.com', '')
@@ -147,14 +148,19 @@ class SettingsTest(unittest.TestCase):
             setattr(settings, name, value)
         with mock.patch.object(dialogs.background, 'run'), \
                 mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False):
-            return dialogs.SettingsDialog(controller)
+            window = VaultWindow(controller)
+            page = window.show_settings()
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        return page
 
     def test_locking_updates_open_settings_and_keeps_unsaved_choices(self):
         from keytap.app import Controller
         made = self.dialog(links={'example.exe': LOGINS[0].id, 'other.exe': '2'}, lock_with_windows=True)
-        self.addCleanup(made.deleteLater)
         c = made.controller
-        c._windows, c._generation, c.card, c.typing, c.hello_supported = {'settings': made}, 0, None, False, True
+        # (what a VaultWindow does for its Settings: tests/test_vault_window.py)
+        c._windows = {'vault': SimpleNamespace(refresh=made.refresh)}
+        c._generation, c.card, c.hello_supported, c.typing = 0, None, True, False
         for name in ('lock', '_forget_vault', '_refresh_vault', 'link_target', 'login_name'):
             setattr(c, name, getattr(Controller, name).__get__(c))
 
@@ -212,25 +218,25 @@ class SettingsTest(unittest.TestCase):
             put.assert_called_once_with(True)
 
     def test_settings_has_the_flower_in_place_of_the_photo(self):
-        made = self.dialog()
-        for window in (made,):
-            with self.subTest(type(window).__name__):
-                self.addCleanup(window.deleteLater)
-                self.addCleanup(window.hide)
-                window.show()
-                QApplication.processEvents()
-                bed = window.blossom._bed
-                self.assertIs([w for w in window.children() if isinstance(w, QWidget)][0], bed)
-                self.assertEqual(bed.geometry(), window.blossom.rect())
-                window.blossom._find_words()
-                self.assertTrue(window.blossom._words, 'dimmed under its words')
+        page = self.dialog()
+        window = page.window()
+        window.show()
+        QApplication.processEvents()
+        # Settings is a page of the vault window: the window's flower, and none of its own.
+        self.assertFalse(hasattr(page, 'blossom'))
+        bed = window.blossom._bed
+        self.assertIs([w for w in window.children() if isinstance(w, QWidget)][0], bed)
+        self.assertEqual(bed.geometry(), window.blossom.rect())
+        window.blossom._find_words()
+        self.assertTrue(window.blossom._words, 'dimmed under its words')
+        window.close_settings()
+        window.blossom._find_words()
+        self.assertFalse(window.blossom._words, 'and as it was over the vault')
         self.assertEqual(list(Path(theme.__file__).parent.glob('*.jpg')), [])
 
 
 class PickerBlossomTest(unittest.TestCase):
     def test_the_login_window_has_it_under_its_words(self):
-        from types import SimpleNamespace
-
         from keytap.matching import URI
         from keytap.ui.picker import Picker
         picker = Picker(LOGINS, [SimpleNamespace(login=LOGINS[0], strength=URI)], 'example.com')

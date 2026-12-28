@@ -68,7 +68,9 @@ class PlainTextTests(unittest.TestCase):
             setattr(controller.settings, flag, False)
         with mock.patch.object(dialogs.background, 'run'), \
                 mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False):
-            self.literal(dialogs.SettingsDialog(controller))
+            window = VaultWindow(sample_controller([]))         # Settings is a page of it
+            self.addCleanup(window.deleteLater)
+            self.literal(dialogs.SettingsDialog(controller, window))
 
     def test_labels_are_plain_unless_asked(self):
         self.assertEqual(theme.Label(TITLE).textFormat(), Qt.PlainText)
