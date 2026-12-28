@@ -143,18 +143,23 @@ class SettingsTest(unittest.TestCase):
             setattr(settings, flag, False)
         with mock.patch.object(dialogs.background, 'run'), \
                 mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False):
-            made = dialogs.SettingsDialog(controller)
-        for window in (made,):
-            with self.subTest(type(window).__name__):
-                self.addCleanup(window.deleteLater)
-                self.addCleanup(window.hide)
-                window.show()
-                QApplication.processEvents()
-                bed = window.blossom._bed
-                self.assertIs([w for w in window.children() if isinstance(w, QWidget)][0], bed)
-                self.assertEqual(bed.geometry(), window.blossom.rect())
-                window.blossom._find_words()
-                self.assertTrue(window.blossom._words, 'dimmed under its words')
+            controller.unlocked = False
+            window = VaultWindow(controller)
+            page = window.show_settings()
+        self.addCleanup(window.deleteLater)
+        self.addCleanup(window.close)
+        window.show()
+        QApplication.processEvents()
+        # Settings is a page of the vault window: the window's flower, and none of its own.
+        self.assertFalse(hasattr(page, 'blossom'))
+        bed = window.blossom._bed
+        self.assertIs([w for w in window.children() if isinstance(w, QWidget)][0], bed)
+        self.assertEqual(bed.geometry(), window.blossom.rect())
+        window.blossom._find_words()
+        self.assertTrue(window.blossom._words, 'dimmed under its words')
+        window.close_settings()
+        window.blossom._find_words()
+        self.assertFalse(window.blossom._words, 'and as it was over the vault')
         self.assertEqual(list(Path(theme.__file__).parent.glob('*.jpg')), [])
 
 
