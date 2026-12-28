@@ -225,6 +225,9 @@ class Controller(QObject):
         if self.unlocked:
             self.lock()
             self._set_state('unauthenticated')
+            self.toasts.later('Keytap is locked', 'Bitwarden says you are signed out. A change you were '
+                              'saving was not saved.', error=True)
+            self.refresh_status()           # it may only have been a passing error
 
     def show_sign_in(self) -> None:
         if self._bring_back('signin'):
@@ -504,21 +507,41 @@ class Controller(QObject):
             card.wait_for_hello()
         else:
             card.busy('Unlocking…')
+        generation = self._generation
+
+        def listed(word: str):
+            key = self.vault.unlock(word, keep=False)
+            try:
+                if generation != self._generation:
+                    raise VaultError('Locked')
+                return items.of(self.vault.items(session=key)), key
+            except VaultError:
+                self.vault.lock(key)
+                raise
 
         def work():
             if password is not None:
-                self.vault.unlock(password)
-                return items.of(self.vault.items()), _verifier(password), None, True
+                found, key = listed(password)
+                return found, _verifier(password), None, key
             opened = hello.open_seal()
             kept = hello.kept_logins(self.status.email, opened.logins_key)
             if kept is not None:
                 # At once, from the copy Windows Hello keeps; bw unlocks meanwhile (_finish_unlock).
-                return kept, _verifier(opened.password), opened, False
-            self.vault.unlock(opened.password)
-            return items.of(self.vault.items()), _verifier(opened.password), opened, True
+                return kept, _verifier(opened.password), opened, ''
+            found, key = listed(opened.password)
+            return found, _verifier(opened.password), opened, key
 
         def done(result, error):
             if self._quitting:
+                return
+            if generation != self._generation:      # locked, or signed out, meanwhile: it stays locked
+                if result and result[3]:
+                    background.run(lambda: self.vault.lock(result[3]))
+                try:
+                    if not isinstance(card, UnlockCard) or card.isVisible():
+                        card.fail('')
+                except RuntimeError:                # the card has gone
+                    pass
                 return
             if error is not None:
                 if isinstance(error, NotSignedIn):
@@ -533,9 +556,11 @@ class Controller(QObject):
                 else:
                     card.fail('' if isinstance(error, hello.HelloCancelled) else str(error))
                 return
-            found, check, opened, ready = result
-            self._unlocked(found, check, opened.logins_key if opened else None, ready)
-            if not ready:
+            found, check, opened, key = result
+            if key:
+                self.vault.use_session(key)
+            self._unlocked(found, check, opened.logins_key if opened else None, bool(key))
+            if not key:
                 self._finish_unlock(opened.password)
             card.finish()
             pending, self._pending = self._pending, None
@@ -882,7 +907,7 @@ class Controller(QObject):
         generation = self._generation
 
         def finished(result, error):
-            if isinstance(error, NotSignedIn):
+            if isinstance(error, NotSignedIn) and generation == self._generation:
                 self._session_lost()
             if error is None and self._quitting:
                 return                     # saved; no windows left to show it in
@@ -1124,6 +1149,8 @@ class Controller(QObject):
         self._drop_pending()
         self._syncer.stop()
         self._hide_inline()
+        if self.inline is not None:
+            self.inline.forget()
         if self.card is not None:
             self.card.close()
         self._close_windows()
@@ -1132,6 +1159,7 @@ class Controller(QObject):
 
     def lock(self) -> None:
         if not self.unlocked and not self.vault.unlocked:
+            self._generation += 1       # an unlock under way comes to nothing
             return
         session = self.vault.take_session()
         self._forget_vault()

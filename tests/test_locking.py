@@ -29,7 +29,7 @@ from keytap.ui.accounts import AccountCard  # noqa: E402
 from keytap.ui.editor import ItemEditor  # noqa: E402
 from keytap.ui.inline import InlineMenu  # noqa: E402
 from keytap.ui.picker import Picker  # noqa: E402
-from keytap.ui.suitetoast import Question, ToastStack, ask, tell  # noqa: E402
+from keytap.ui.suitetoast import Question, Toast, ToastStack, ask, tell  # noqa: E402
 from keytap.ui.unlock import UnlockCard  # noqa: E402
 from keytap.ui.vault_window import CollectionsDialog, VaultWindow  # noqa: E402
 from keytap.vault import Login, NotSignedIn, Status  # noqa: E402
@@ -39,8 +39,10 @@ Controller = app_module.Controller
 
 
 def shown() -> list:
-    """Every window on screen that doesn't say it holds nothing of the vault."""
-    return [w for w in QApplication.topLevelWidgets() if w.isVisible() and not w.property('stays_on_lock')]
+    """Every window on screen that doesn't say it holds nothing of the vault - nor is the word, sent after
+    the lock, that Bitwarden ended it."""
+    return [w for w in QApplication.topLevelWidgets() if w.isVisible() and not w.property('stays_on_lock')
+            and not (isinstance(w, Toast) and w.title == 'Keytap is locked')]
 
 
 def make_controller():
@@ -69,7 +71,7 @@ def make_controller():
     c.tray = SimpleNamespace(set_menu=lambda *a: None, in_suite=False)
     c.hotkeys = SimpleNamespace(take_escape=lambda on: None)
     c.fields = SimpleNamespace(page=lambda window: '')
-    c.inline = SimpleNamespace(isVisible=lambda: False, hide=lambda: None)
+    c.inline = SimpleNamespace(isVisible=lambda: False, hide=lambda: None, forget=lambda: None)
     c._inline_watch, c._syncer = QTimer(c), QTimer(c)
     c._clipboard = QTimer(c, singleShot=True)
     c.hello_on = lambda: False
@@ -369,6 +371,99 @@ class LockingTests(unittest.TestCase):
         c.lock()
         self.assertTrue(welcome.isVisible())
         self.assertTrue(self.window.isVisible())
+
+
+
+class MeanwhileTest(unittest.TestCase):
+    """A lock while something is still under way with Bitwarden or Windows Hello."""
+
+    def setUp(self):
+        self.jobs = []
+        patch = mock.patch.object(app_module.background, 'run', lambda work, done=None: self.jobs.append((work, done)))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.c = make_controller()
+        self.window = self.c._windows['vault'] = VaultWindow(self.c)
+        self.window.show()
+        self.addCleanup(self.window.close)
+        self.addCleanup(self.c.toasts.close_all)
+
+    def test_an_unlock_under_way_comes_to_nothing(self):
+        c = self.c
+        for card in (False, True):
+            c.logins = c.items = None
+            c.vault.unlocked = False
+            c._set_state('locked')
+            c.vault.unlock.return_value = 'key'
+            c.vault.items.return_value = []
+            self.jobs.clear()
+            if card:
+                c.show_unlock(None).submitted.emit('pw')
+            else:
+                c.unlock_in(self.window.lock_page, 'pw')
+            work, done = self.jobs[-1]
+            result = work()
+            c._windows_locking()
+            done(result, None)
+            self.assertFalse(c.unlocked)
+            c.vault.use_session.assert_not_called()
+            self.jobs[-1][0]()
+            c.vault.lock.assert_called_with('key')      # and bw forgets its key
+            # A lock earlier still: bw's key is given back at once.
+            with self.assertRaises(app_module.VaultError):
+                work()
+            if c.card is not None:
+                c.card.close()
+
+    def test_an_unlock_left_alone_unlocks(self):
+        c = self.c
+        c.logins = c.items = None
+        c.vault.unlocked = False
+        c._set_state('locked')
+        c.vault.unlock.return_value = 'key'
+        c.vault.items.return_value = []
+        c.sync = lambda **_: None
+        c.unlock_in(self.window.lock_page, 'pw')
+        work, done = self.jobs[-1]
+        done(work(), None)
+        self.assertTrue(c.unlocked)
+        c.vault.use_session.assert_called_once_with('key')
+
+    def test_told_signed_out_while_saving_says_so_and_asks_again(self):
+        self.c.save_item({}, '1')
+        self.jobs[-1][1](None, NotSignedIn('You are not logged in.'))
+        self.assertFalse(self.c.unlocked)
+        self.assertIn('Keytap is locked', self.c.toasts.titles())
+        self.assertIs(self.jobs[-1][0], self.c.vault.status)
+
+    def test_an_answer_from_before_the_last_lock_does_not_lock_again(self):
+        c = self.c
+        c.run_vault(lambda: None)
+        old = self.jobs[-1][1]
+        c.lock()
+        c.logins, c.items = [LOGIN], []
+        old(None, NotSignedIn('You are not logged in.'))
+        self.assertTrue(c.unlocked)
+
+    def test_a_passkey_asked_for_is_refused_with_no_card_or_word(self):
+        from keytap import provider, signins
+        passkeys = signins.PasskeySignIns(self.c)
+        self.c.lock()
+        self.c.toasts.close_all()
+        for ask_for in (passkeys._password, lambda job: passkeys._choose(job, True)):
+            job = mock.MagicMock(cancelled=False)
+            ask_for(job)
+            job.refuse.assert_called_once_with(provider.NTE_USER_CANCELLED)
+            self.assertIsNone(self.c.card)
+            self.assertEqual(self.c.toasts.titles(), [])
+
+    def test_the_login_box_pop_up_forgets_the_logins_it_listed(self):
+        self.c.inline = InlineMenu()
+        field = SimpleNamespace(rect=(10, 10, 200, 30), kind='password', page='', key=1,
+                                window=SimpleNamespace(hwnd=1, exe='a.exe'))
+        self.c.inline.present(field, [(LOGIN, '')], 'a', 'a')
+        self.c.lock()
+        self.assertEqual(self.c.inline._rows, [])
 
 
 if __name__ == '__main__':

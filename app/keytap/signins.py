@@ -326,6 +326,9 @@ class PasskeySignIns(QObject):
     def _choose(self, job: _Job, just_unlocked: bool) -> None:
         if job.cancelled:
             return
+        if not self.controller.unlocked:        # locked meanwhile
+            job.refuse(provider.NTE_USER_CANCELLED)
+            return
         if job.making:
             self._place(job, just_unlocked)
             return
@@ -377,6 +380,9 @@ class PasskeySignIns(QObject):
         job.place(login, just_unlocked)
 
     def _password(self, job: _Job) -> None:
+        if not self.controller.unlocked:        # locked meanwhile
+            job.refuse(provider.NTE_USER_CANCELLED)
+            return
         c = self.controller
         if job.making:
             job.card = c.confirm(job.login, lambda: job.place(job.login, True), job.op.hwnd,
