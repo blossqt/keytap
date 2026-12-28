@@ -19,6 +19,7 @@ import json
 import struct
 import sys
 import time
+import weakref
 import zlib
 from pathlib import Path
 
@@ -83,41 +84,61 @@ class _Drawings:
         self.middle = head.get('middle')
         self._tile, squares = head.get('changes', (0, ''))
         self._squares = zlib.decompress(base64.b64decode(squares)) if squares else b''
-        self._changes: dict = {}
 
     def changes(self, n: int) -> list[QRect]:
         """The squares of frame n that differ from the frame before it, joined along each row of them: each
         petal sways a little, so they are far less than the box round them all. None in a file without."""
-        if n not in self._changes and self._squares:
-            tile, across, down = self._tile, -(-self.width // self._tile), -(-self.height // self._tile)
-            size = (across * down + 7) // 8
-            bits = int.from_bytes(self._squares[n * size:(n + 1) * size], 'little')
-            found = []
-            for y in range(down):
-                start = None
-                for x in range(across + 1):
-                    if x < across and bits >> (y * across + x) & 1:
-                        start = x if start is None else start
-                    elif start is not None:
-                        found.append(QRect(start * tile, y * tile, (x - start) * tile, tile)
-                                     & QRect(0, 0, self.width, self.height))
-                        start = None
-            self._changes[n] = found
-        return self._changes.get(n, [])
+        if not self._squares:
+            return []
+        tile, across, down = self._tile, -(-self.width // self._tile), -(-self.height // self._tile)
+        size = (across * down + 7) // 8
+        bits = int.from_bytes(self._squares[n * size:(n + 1) * size], 'little')
+        mask = (1 << across) - 1
+        found = []
+        # Blossom caches the final QRegion. Keep these source rectangles only
+        # while building it, visiting each run of changed tiles once.
+        for top in range(0, self.height, tile):
+            row = bits & mask
+            bits >>= across
+            while row:
+                first = row & -row
+                rest = row & (row + first)         # clear the lowest run of set bits
+                left = (first.bit_length() - 1) * tile
+                right = min(self.width, (row ^ rest).bit_length() * tile)
+                found.append(QRect(left, top, right - left, min(tile, self.height - top)))
+                row = rest
+        return found
 
     def image(self, clip: str, at: int, dark: bool, box: QRect | None = None) -> QImage:
-        """A frame, or the part of it in that box."""
+        """A frame, or the part of it in that box: unpacked no further down than that."""
         n = self.clips[clip][0] + at
-        raw = zlib.decompress(self._data[self._starts[n]:self._starts[n + 1]])
+        rows = self.height if box is None else box.y() + box.height()
+        # Past zlib's two bytes of head: its sum over what it unpacks took longer than the unpacking.
+        packed = memoryview(self._data)[self._starts[n] + 2:self._starts[n + 1]]
+        raw = zlib.decompressobj(-zlib.MAX_WBITS).decompress(packed, 2 + 8 * 256 + self.width * rows)
         count = struct.unpack_from('<H', raw)[0]
-        if len(raw) != 2 + 8 * count + self.width * self.height:        # Qt would read on past its end
+        if len(raw) < 2 + 8 * count + self.width * rows:                # Qt would read on past its end
             raise ValueError(f'a frame of {len(raw)} bytes')
         colours = struct.unpack_from(f'<{count}I', raw, 2 if dark else 2 + 4 * count)
-        image = QImage(memoryview(raw)[2 + 8 * count:], self.width, self.height, self.width, QImage.Format_Indexed8)
+        image = QImage(memoryview(raw)[2 + 8 * count:], self.width, rows, self.width, QImage.Format_Indexed8)
         if box is not None:
             image = image.copy(box)
         image.setColorTable(list(colours))
         return image.convertToFormat(QImage.Format_ARGB32_Premultiplied)     # its own copy, not raw's memory
+
+
+_sources: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+
+
+def _drawings(file: str) -> _Drawings:
+    """Share packed art across open windows, never their playback or rendered frames."""
+    path = Path(file).absolute()
+    info = path.stat()
+    key = (path, info.st_mtime_ns, info.st_size)
+    source = _sources.get(key)
+    if source is None:
+        source = _sources[key] = _Drawings(str(path))
+    return source
 
 
 class _Bed(QWidget):
@@ -150,7 +171,7 @@ class Blossom(QObject):
         super().__init__(window)
         self._window, self._corner, self._nudge, self._strength = window, corner, nudge, strength
         self._dims, self._focused, self._under = dims, focused, under
-        self.drawings = _Drawings(file)
+        self.drawings = _drawings(file)
         self.clip, self.at = 'loop', 0
         self._picture: QPixmap | None = None    # the frame shown, dimmed under the words
         self._picture_key = None
