@@ -22,9 +22,9 @@ from types import SimpleNamespace
 from urllib.parse import urlparse
 
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices, QGuiApplication
+from PySide6.QtGui import QDesktopServices, QDrag, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QDialog, QToolTip
 
 from . import (APP_NAME, __version__, background, focus, hello, items, matching, package, passkeys, provider,
                sequence, suitelog, totp, typer, win32)
@@ -39,7 +39,7 @@ from .ui import icons, theme
 from .ui.dialogs import SignInDialog, WelcomeDialog, bring_up
 from .ui.inline import InlineMenu
 from .ui.picker import Picker
-from .ui.suitetoast import ToastStack
+from .ui.suitetoast import Toast, ToastStack, tell
 from .ui.unlock import UnlockCard
 from .ui.vault_window import VaultWindow, private_mime, sample_controller
 
@@ -114,7 +114,7 @@ class Controller(QObject):
         self._pending = None           # (action, window) waiting for the vault to unlock
         self._windows: dict[str, object] = {}
         self._copied = ''
-        self.toasts = ToastStack(icons.render_app_icon(30))
+        self.toasts = ToastStack(icons.logo(20))
         self.field = None              # the login box that has the keyboard, if Keytap saw one
         self._dismissed = None         # a box whose pop-up was closed; not shown again until left
         self._inline_rect = None
@@ -167,8 +167,8 @@ class Controller(QObject):
             self.refresh_status(first=True)
         else:
             self._update_tray()
-            self.toasts.show("Bitwarden's command-line tool is missing",
-                             'Reinstall Keytap.', error=True)
+            self.toasts.later("Bitwarden's command-line tool is missing",
+                              'Reinstall Keytap.', error=True)
         win32.refresh_start_with_windows()
         QTimer.singleShot(WARM_AFTER, self._warm_up)
         # Opened by hand: the vault. Started with Windows, or the very first time
@@ -196,10 +196,12 @@ class Controller(QObject):
 
     def _status_known(self, status: Status | None, error, first: bool) -> None:
         if error is not None:
-            self.toasts.show('Could not reach Bitwarden', str(error), error=True)
+            self.toasts.later('Could not reach Bitwarden', str(error), error=True)
             return
         if self.unlocked and status.state == 'locked':
             status = Status('unlocked', status.email, status.server, status.last_sync)
+        if self.unlocked and status.state in ('unauthenticated', 'missing'):
+            self.lock()
         self.status = status
         self._update_tray()
         self._refresh_vault()
@@ -207,8 +209,8 @@ class Controller(QObject):
             self.settings.welcomed = True
             self.show_welcome(first=True)
         elif first and status.state == 'unauthenticated' and not DEV:
-            self.toasts.show('Keytap is not signed in', 'Click to sign in to Bitwarden.',
-                             action=('Sign in…', self.show_sign_in))
+            self.toasts.later('Keytap is not signed in', 'Click to sign in to Bitwarden.',
+                              action=('Sign in…', self.show_sign_in), clicked=self.show_sign_in)
 
     def _set_state(self, state: str) -> None:
         s = self.status
@@ -217,6 +219,15 @@ class Controller(QObject):
         self._refresh_vault()
         if state not in ('locked', 'unlocked'):
             self._hide_inline()
+
+    def _session_lost(self) -> None:
+        """Bitwarden says Keytap is signed out: everything goes, as on locking."""
+        if self.unlocked:
+            self.lock()
+            self._set_state('unauthenticated')
+            self.toasts.later('Keytap is locked', 'Bitwarden says you are signed out. A change you were '
+                              'saving was not saved.', error=True)
+            self.refresh_status()           # it may only have been a passing error
 
     def show_sign_in(self) -> None:
         if self._bring_back('signin'):
@@ -274,6 +285,8 @@ class Controller(QObject):
             self._choose(action, window)
 
     def _choose(self, action: str, window) -> None:
+        if not self.unlocked:
+            return                  # locked since this was asked for
         # On a web page (a browser's, or an app's built-in one), the page's website decides.
         page = self.fields.page(window)
         matches = matching.find(window, self.logins, self.settings.links, page, self._just(window, page))
@@ -305,12 +318,16 @@ class Controller(QObject):
     def use(self, login: Login, what: str, window, page: str = '') -> None:
         """page: the web page the login was chosen for, as fields.page said it then. Nothing goes
         into a box whose page is no longer that."""
+        if not self.unlocked:
+            return
         if login.reprompt:
             self._confirm(login, lambda: self._use(login, what, window, page), window)
         else:
             self._use(login, what, window, page)
 
     def _use(self, login: Login, what: str, window, page: str = '') -> None:
+        if not self.unlocked:
+            return
         if what in _COPY_LABELS:
             try:
                 value = {'copy_username': lambda: login.username, 'copy_password': lambda: login.password,
@@ -350,8 +367,12 @@ class Controller(QObject):
         password = login.password if wants_password and login.password else None
         field = self.field if self.field is not None and self.field.window.hwnd == window.hwnd else None
 
+        generation = self._generation
+
         def filled(result) -> None:
             self.typing = False
+            if generation != self._generation:
+                return              # locked meanwhile
             if result is None:
                 self.toasts.show('Nothing typed', f'{window.exe or "That program"} took too long to answer.',
                                  error=True, action=('Copy password', lambda: self.copy(login.password, 'password')))
@@ -398,11 +419,17 @@ class Controller(QObject):
         self.typing = True
         compat, delay = self.settings.compat_typing, self.settings.key_delay
 
+        generation = self._generation
+
         def done(outcome, error):
             self.typing = False
-            self._typed(outcome, error, window, login, copy_code)
+            if generation == self._generation:
+                self._typed(outcome, error, window, login, copy_code)
 
         def given_back(ok: bool | None):
+            if generation != self._generation:
+                self.typing = False
+                return              # locked meanwhile: nothing is typed
             if ok is None:
                 self.typing = False
                 self._page_changed()
@@ -480,21 +507,41 @@ class Controller(QObject):
             card.wait_for_hello()
         else:
             card.busy('Unlocking…')
+        generation = self._generation
+
+        def listed(word: str):
+            key = self.vault.unlock(word, keep=False)
+            try:
+                if generation != self._generation:
+                    raise VaultError('Locked')
+                return items.of(self.vault.items(session=key)), key
+            except VaultError:
+                self.vault.lock(key)
+                raise
 
         def work():
             if password is not None:
-                self.vault.unlock(password)
-                return items.of(self.vault.items()), _verifier(password), None, True
+                found, key = listed(password)
+                return found, _verifier(password), None, key
             opened = hello.open_seal()
             kept = hello.kept_logins(self.status.email, opened.logins_key)
             if kept is not None:
                 # At once, from the copy Windows Hello keeps; bw unlocks meanwhile (_finish_unlock).
-                return kept, _verifier(opened.password), opened, False
-            self.vault.unlock(opened.password)
-            return items.of(self.vault.items()), _verifier(opened.password), opened, True
+                return kept, _verifier(opened.password), opened, ''
+            found, key = listed(opened.password)
+            return found, _verifier(opened.password), opened, key
 
         def done(result, error):
             if self._quitting:
+                return
+            if generation != self._generation:      # locked, or signed out, meanwhile: it stays locked
+                if result and result[3]:
+                    background.run(lambda: self.vault.lock(result[3]))
+                try:
+                    if not isinstance(card, UnlockCard) or card.isVisible():
+                        card.fail('')
+                except RuntimeError:                # the card has gone
+                    pass
                 return
             if error is not None:
                 if isinstance(error, NotSignedIn):
@@ -509,9 +556,11 @@ class Controller(QObject):
                 else:
                     card.fail('' if isinstance(error, hello.HelloCancelled) else str(error))
                 return
-            found, check, opened, ready = result
-            self._unlocked(found, check, opened.logins_key if opened else None, ready)
-            if not ready:
+            found, check, opened, key = result
+            if key:
+                self.vault.use_session(key)
+            self._unlocked(found, check, opened.logins_key if opened else None, bool(key))
+            if not key:
                 self._finish_unlock(opened.password)
             card.finish()
             pending, self._pending = self._pending, None
@@ -550,6 +599,7 @@ class Controller(QObject):
             return
         card = UnlockCard('Turn on Windows Hello', 'Master password',
                           button='Turn on')
+        generation = self._generation
 
         def submitted(password: str):
             card.busy('Checking…')
@@ -558,6 +608,8 @@ class Controller(QObject):
                            lambda digest, error: checked(password, digest))
 
         def checked(password: str, digest):
+            if generation != self._generation:
+                return
             if not (self._check and digest and hmac.compare_digest(digest, self._check[1])):
                 card.fail('That is not your master password.')
                 return
@@ -565,6 +617,10 @@ class Controller(QObject):
             background.run(lambda: hello.turn_on(password), turned_on)
 
         def turned_on(logins_key, error):
+            if generation != self._generation:
+                if error is None:
+                    background.run(hello.turn_off)      # locked meanwhile: nothing is kept
+                return
             if error is not None:
                 card.fail('' if isinstance(error, hello.HelloCancelled) else str(error))
                 return
@@ -625,11 +681,11 @@ class Controller(QObject):
                     self.show_sign_in()
                 elif 'invalid master password' in str(error).lower():
                     background.run(hello.turn_off)
-                    self.toasts.show('Keytap is locked', 'Your master password has changed since Windows Hello '
-                                     'was turned on. Unlock with it, then turn Windows Hello on again in Settings.',
-                                     error=True)
+                    self.toasts.later('Keytap is locked', 'Your master password has changed since Windows Hello '
+                                      'was turned on. Unlock with it, then turn Windows Hello on again in Settings.',
+                                      error=True)
                 else:
-                    self.toasts.show('Keytap is locked', f'Bitwarden did not unlock: {error}', error=True)
+                    self.toasts.later('Keytap is locked', f'Bitwarden did not unlock: {error}', error=True)
                 return
             key, found = result
             self.vault.use_session(key)
@@ -650,14 +706,17 @@ class Controller(QObject):
 
     def _passkeys_registered(self, _, error) -> None:
         if error is not None:
-            self.toasts.show('Passkeys are not working', str(error), error=True)
+            self.toasts.later('Passkeys are not working', str(error), error=True)
             return
         state = provider.state()
         if state == 'disabled' and not self.settings.passkeys_told:
-            self.settings.passkeys_told = True
-            self.toasts.show('Turn Keytap on for passkeys', 'Turn it on in Windows Settings > Accounts > Passkeys > '
-                             'Advanced options.',
-                             action=('Open', self.open_passkey_settings))
+            def opened():
+                self.settings.passkeys_told = True
+                self.open_passkey_settings()
+            card = self.toasts.later('Turn Keytap on for passkeys', 'Turn it on in Windows Settings > Accounts > '
+                                     'Passkeys > Advanced options.', action=('Open', opened))
+            if card is not None:            # one held back during a game counts once it is clicked
+                self.settings.passkeys_told = True
 
     @staticmethod
     def passkey_status() -> dict:
@@ -769,6 +828,9 @@ class Controller(QObject):
         def done(found, error):
             if generation != self._generation or not self.unlocked:
                 return              # locked since: dropped, and no more asked for
+            if isinstance(error, NotSignedIn):
+                self._session_lost()
+                return
             if edits != self._extras_edits:
                 self._next_extra()  # changed or synced while bw read: read afresh
                 return
@@ -839,10 +901,14 @@ class Controller(QObject):
 
     def _vault_job(self, work, then, done) -> None:
         """work() off the UI thread; then(result) here, if Keytap is still unlocked; done(result,
-        error) either way - error only for what failed."""
+        error) either way - error only for what failed. Asked for once locked: nothing runs."""
+        if not self.unlocked and not self._quitting:
+            return
         generation = self._generation
 
         def finished(result, error):
+            if isinstance(error, NotSignedIn) and generation == self._generation:
+                self._session_lost()
             if error is None and self._quitting:
                 return                     # saved; no windows left to show it in
             if error is None and generation == self._generation and self.unlocked:
@@ -1011,6 +1077,13 @@ class Controller(QObject):
                           button='Confirm')
         if cancelled is not None:
             card.closed.connect(lambda: None if card.succeeded else cancelled())
+        generation = self._generation
+
+        def go_on():
+            if generation == self._generation:
+                then()
+            elif cancelled is not None:
+                cancelled()
 
         def submitted(password: str):
             card.busy('Checking…')
@@ -1019,17 +1092,45 @@ class Controller(QObject):
                            lambda digest, error: confirmed(digest))
 
         def confirmed(digest):
+            if generation != self._generation:
+                return              # locked meanwhile: the card has gone
             if self._check and digest and hmac.compare_digest(digest, self._check[1]):
                 card.finish()
-                QTimer.singleShot(0, then)
+                QTimer.singleShot(0, go_on)
             else:
                 card.fail('That is not your master password.')
         card.submitted.connect(submitted)
         self._show_card(card, window.hwnd if window else None)
         return card
 
+    def _close_windows(self) -> None:
+        """Everything open over the vault closes at once, as if cancelled: every window, dialog, menu,
+        pop-up, tooltip and card Keytap has, a new one too. Only a window that says it holds nothing of
+        the vault (the property stays_on_lock) is left. A question also loses an answer just given."""
+        QDrag.cancel()                      # a picture of what was being dragged
+        QToolTip.hideText()
+        win32.close_system_dialogs()        # a file dialog, and what it asks
+        self.toasts._held.clear()           # news kept back during a game
+        for window in QApplication.topLevelWidgets():
+            try:
+                if window.property('stays_on_lock'):
+                    continue
+                if isinstance(window, QDialog):
+                    # Hidden ones too: one just answered has not told its caller yet.
+                    getattr(window, 'discard', window.reject)()
+                elif window.isVisible():
+                    if isinstance(window, Toast):
+                        window.hide()       # now, not after its fade
+                        window.close_toast()
+                    else:
+                        window.close()
+                        window.hide()       # should it have refused to close
+            except RuntimeError:            # deleted along with one closed before it
+                pass
+
     def _forget_vault(self) -> None:
         """All that came of the vault, out of memory and away: locking, and quitting."""
+        self._generation += 1           # an unlock still finishing, or an answer still to come, is dropped
         self.logins = None
         self.items = None
         self._drop_extras()
@@ -1045,17 +1146,20 @@ class Controller(QObject):
                     pass
         self._check = None
         self._logins_key = None
-        self._generation += 1           # an unlock still finishing in the background is dropped
         self._drop_pending()
         self._syncer.stop()
         self._hide_inline()
+        if self.inline is not None:
+            self.inline.forget()
         if self.card is not None:
             self.card.close()
+        self._close_windows()
         theme.forget_words()            # the logins a pop-up listed, too: the vault window may never have opened
         self._clear_clipboard()
 
     def lock(self) -> None:
         if not self.unlocked and not self.vault.unlocked:
+            self._generation += 1       # an unlock under way comes to nothing
             return
         session = self.vault.take_session()
         self._forget_vault()
@@ -1099,9 +1203,12 @@ class Controller(QObject):
         def done(found, error):
             if generation != self._generation or not self.unlocked:
                 return
+            if isinstance(error, NotSignedIn):
+                self._session_lost()
+                return
             if error is not None:
                 if not quiet:
-                    self.toasts.show('Could not sync', f'{str(error).rstrip(".")}. Using the copy on this PC.', error=True)
+                    self.toasts.later('Could not sync', f'{str(error).rstrip(".")}. Using the copy on this PC.', error=True)
                 self._extras_outdated()        # from the copy on this PC, then
                 return
             self._take_items(found)
@@ -1390,7 +1497,8 @@ class Controller(QObject):
         if self._bring_back('welcome'):
             return
         dialog = WelcomeDialog(self.settings.hotkeys, self.status.state not in ('unauthenticated', 'missing'),
-                               first=first)
+                               first=first, in_hanami=self.tray.in_suite, in_tray=self.settings.tray_shown)
+        self.tray.in_suite_changed.connect(dialog.set_where)       # Hanami may be found after it opens
         dialog.sign_in.connect(lambda: QTimer.singleShot(0, self.show_sign_in))
         dialog.accepted.connect(self._show_switches)
         self._keep('welcome', dialog)
@@ -1435,14 +1543,15 @@ class Controller(QObject):
 
     def _say_hotkey_problems(self, problems) -> None:
         for problem in problems:
-            self.toasts.show('A hotkey is not working', problem, error=True,
-                             action=('Settings…', self.show_settings))
+            self.toasts.later('A hotkey is not working', problem, error=True,
+                              action=('Settings', self.show_settings))
 
     # ------------------------------------------------------------------ tray
 
     def _make_tray(self) -> None:
         # In Hanami's cherry-blossom icon while Hanami runs, else an icon of its own.
         self.tray = SuiteTray(APP_NAME, icons.app_icon(), self)
+        self.tray.toasts = self.toasts
         self.tray.clicked.connect(self._tray_clicked)
         self.tray.set_shown(self.settings.tray_shown)
         self._update_tray()
@@ -1709,8 +1818,8 @@ def wait_to_be_keytap(app, argv: list[str], message: str) -> int | None:
         if time.monotonic() > deadline:
             print('another Keytap still runs and does not answer', flush=True)
             if '-Embedding' not in argv:        # Windows' own start, for a passkey: nobody to tell
-                QMessageBox.information(None, APP_NAME, 'Keytap is still saving. Try again in a moment.\n\n'
-                                        'If this keeps happening, end Keytap in Task Manager and open it again.')
+                tell(None, 'Keytap is still saving', 'Try again in a moment. If this keeps happening, end '
+                     'Keytap in Task Manager and open it again.')
             return 1
         time.sleep(0.2)
     return None

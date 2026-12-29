@@ -10,13 +10,16 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
+
+import shiboken6
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 # Windows' own fonts: offscreen Qt otherwise has none, and draws every letter as a wide box.
 os.environ.setdefault('QT_QPA_FONTDIR', str(Path(os.environ.get('WINDIR', r'C:\Windows')) / 'Fonts'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialogButtonBox,  # noqa: E402
                                QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
@@ -24,6 +27,10 @@ from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialog
 
 app = QApplication.instance() or QApplication([])
 
+from keytap import app as app_module  # noqa: E402
+from keytap import items  # noqa: E402
+from keytap.ui import suitebar, tools  # noqa: E402
+from keytap.ui.editor import ItemEditor  # noqa: E402
 from keytap.ui.vault_window import DOTS, VaultWindow, sample_controller, spaced, web_vault  # noqa: E402
 from keytap.vault import Login  # noqa: E402
 
@@ -320,12 +327,10 @@ class RememberTests(unittest.TestCase):
             page._show_link(item)
             page._links.addItem(item)
             item.setSelected(True)
-        told, information = [], dialogs.QMessageBox.information
-        dialogs.QMessageBox.information = lambda *args: told.append(args[2])
-        try:
+        from unittest import mock
+        told = []
+        with mock.patch.object(dialogs, 'tell', lambda parent, title, text='': told.append(title)):
             page._links_to_sites()
-        finally:
-            dialogs.QMessageBox.information = information
         items = [page._links.item(i) for i in range(page._links.count())]
         self.assertEqual(dict(item.data(Qt.UserRole) for item in items),
                          {'steam.exe': matching.SITE_LINK + 'steampowered.com', 'notepad.exe': '4'})
@@ -570,8 +575,8 @@ class SettingsPageTest(unittest.TestCase):
         page = self.open()
         page._links.item(0).setSelected(True)
         forget = next(b for b in page.findChildren(QPushButton) if b.text() == 'Forget')
-        for answer, left in ((dialogs.QMessageBox.No, {'game.exe': '2'}), (dialogs.QMessageBox.Yes, {})):
-            with mock.patch.object(dialogs.QMessageBox, 'question', return_value=answer):
+        for answer, left in ((False, {'game.exe': '2'}), (True, {})):
+            with mock.patch.object(dialogs, 'ask', return_value=answer):
                 forget.click()
             self.assertEqual(self.controller.settings.links, left)
         self.assertEqual(page._links.count(), 0)
@@ -844,9 +849,9 @@ class SettingsPageTest(unittest.TestCase):
         c.hotkeys, c.toasts = mock.Mock(), mock.Mock()
         c.hotkeys.set.return_value = {'type': 'taken'}
         keytap_app.Controller.apply_hotkeys(c, quiet=True)
-        c.toasts.show.assert_not_called()
+        c.toasts.later.assert_not_called()
         keytap_app.Controller.apply_hotkeys(c)
-        c.toasts.show.assert_called_once()
+        c.toasts.later.assert_called_once()
         for what, ran in (('sequence', (0, 0, 0)), ('hotkeys', (1, 0, 1)), ('inline', (0, 1, 1)), ('tray', (0, 0, 1))):
             with self.subTest(what):
                 for wired in (c.apply_hotkeys, c.apply_inline, c._update_tray):
@@ -1067,7 +1072,7 @@ class HotkeyReleaseTest(unittest.TestCase):
         self.windows.held[self.hotkeys.parse('Ctrl+Alt+A')] = 'another program'
         self.window.close()
         app.processEvents()
-        self.c.toasts.show.assert_called_once()
+        self.c.toasts.later.assert_called_once()
 
     def test_another_programs_hotkey_is_still_refused(self):
         self.windows.held[self.hotkeys.parse('Ctrl+Alt+K')] = 'another program'
@@ -1180,6 +1185,107 @@ class ToastTest(unittest.TestCase):
                     toast.close_toast()
         finally:
             faulthandler.cancel_dump_traceback_later()
+
+
+class WelcomeTest(unittest.TestCase):
+    def welcome(self, **how):
+        from unittest import mock
+
+        from keytap.ui import dialogs
+        with mock.patch.object(dialogs.win32, 'starts_with_windows', return_value=False):
+            made = dialogs.WelcomeDialog({}, **how)
+        self.addCleanup(made.deleteLater)
+        return made, {b.text(): b for b in made.findChildren(QPushButton)}
+
+    def test_it_says_where_keytap_is(self):
+        made, buttons = self.welcome(signed_in=True)
+        self.assertEqual(made.where.text(), 'It runs in the tray.')
+        self.assertEqual(list(buttons), ['Start using Keytap'])
+        made.set_where(True)
+        self.assertEqual(made.where.text(), "It is in Hanami's tray icon.")
+        self.assertIn('Hanami', self.welcome(signed_in=True, in_hanami=True)[0].where.text())
+        self.assertIn('hidden', self.welcome(signed_in=True, in_tray=False)[0].where.text())
+
+    def test_signed_out_it_offers_to_sign_in_or_not_yet(self):
+        for press, asked in (('Sign in to Bitwarden…', [True]), ('Later', [])):
+            made, buttons = self.welcome(signed_in=False)
+            said = []
+            made.sign_in.connect(lambda: said.append(True))
+            buttons[press].click()
+            self.assertEqual(said, asked, press)
+
+
+class SuiteBarTest(unittest.TestCase):
+    def setUp(self):
+        self.window = VaultWindow(sample_controller(list(LOGINS), {}))
+        self.addCleanup(self.window.deleteLater)
+
+    def test_a_hanami_that_will_not_start_is_said(self):
+        said = []
+        self.window.controller.toasts = SimpleNamespace(show=lambda *a, **k: said.append((a, k)))
+        with mock.patch.object(suitebar, 'open_hanami', return_value=False):
+            self.window.bar.hanami_button.click()
+        self.assertEqual(said[0][0][0], "Hanami couldn't be opened")
+        self.assertTrue(said[0][1]['error'])
+
+    def test_the_logo_has_the_screens_own_pixels(self):
+        shown = self.window.bar.logo.pixmap()
+        self.assertEqual(shown.width(), round(suitebar.LOGO * shown.devicePixelRatio()))
+        self.assertEqual(shown.devicePixelRatio(), app.primaryScreen().devicePixelRatio())
+
+
+class LockedWhileAskingTest(unittest.TestCase):
+    """A lock takes the window that asked, and its question with it."""
+
+    def test_the_editor_asking_to_discard(self):
+        window = VaultWindow(sample_controller(list(LOGINS), {}))
+        self.addCleanup(window.deleteLater)
+        editor = ItemEditor(window.controller, items.blank(items.LOGIN, 'Example'), '', parent=window)
+        editor.setAttribute(Qt.WA_DeleteOnClose)
+        editor.show()
+        editor.name.setText('Changed')
+        QTimer.singleShot(50, editor.discard)           # as the window does when Keytap locks
+        editor.reject()
+        self.assertFalse(shiboken6.isValid(editor))
+
+    def test_deleting_a_send(self):
+        ran = []
+        controller = sample_controller(list(LOGINS), {})
+        controller.run_vault = lambda work, ok, done: ran.append(done)
+        controller.vault = SimpleNamespace(sends=None)
+        window = tools.SendsWindow(controller)
+        window.setAttribute(Qt.WA_DeleteOnClose)
+        window.show()
+        window.current = {'id': 's1', 'name': 'Door code'}
+        ran.clear()
+        QTimer.singleShot(50, window.close)             # as locking does with the tool windows
+        window._delete()
+        self.assertFalse(shiboken6.isValid(window))
+        self.assertEqual(ran, [], 'nothing was deleted')
+
+
+class PasskeysToldTest(unittest.TestCase):
+    """Told only once a card was on screen, or was clicked."""
+
+    def told(self, card):
+        offered, opened = [], []
+        controller = SimpleNamespace(
+            settings=SimpleNamespace(passkeys_told=False), open_passkey_settings=lambda: opened.append(True),
+            toasts=SimpleNamespace(later=lambda *a, **k: offered.append(k['action'][1]) or card))
+        with mock.patch.object(app_module.provider, 'state', return_value='disabled'):
+            app_module.Controller._passkeys_registered(controller, None, None)
+        return controller, offered, opened
+
+    def test_a_card_shown(self):
+        controller, _, _ = self.told(card=object())
+        self.assertTrue(controller.settings.passkeys_told)
+
+    def test_a_card_held_back_until_it_is_clicked(self):
+        controller, offered, opened = self.told(card=None)
+        self.assertFalse(controller.settings.passkeys_told)
+        offered[0]()
+        self.assertTrue(controller.settings.passkeys_told)
+        self.assertEqual(opened, [True])
 
 
 if __name__ == '__main__':

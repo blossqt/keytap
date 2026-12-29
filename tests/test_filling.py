@@ -352,6 +352,7 @@ class Lite(type('LiteBase', (), {name: vars(Controller)[name] for name in BORROW
         self.field = None
         self.typing = False
         self._just_typed = None
+        self.unlocked, self._generation = True, 0
         self.asked, self.keyed, self.pages = [], [], []
 
     def _filled(self, window, username, password, send, keys, then, page=''):

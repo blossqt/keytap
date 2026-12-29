@@ -171,6 +171,10 @@ class InlineMenu(QWidget):
             else:
                 self.unlock.emit()
 
+    def forget(self) -> None:
+        """The logins it listed, passwords and all: on locking."""
+        self._rows, self._hover = [], None
+
     def hideEvent(self, event):
         if self._menu is not None:
             self._menu.close()

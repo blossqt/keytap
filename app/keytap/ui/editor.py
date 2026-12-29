@@ -12,12 +12,13 @@ import json
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
+                               QListWidget, QListWidgetItem, QMenu, QPlainTextEdit, QPushButton,
                                QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget)
 
 from .. import generator, items, sshkey
 from ..items import CARD, IDENTITY, LOGIN, NOTE, SSH_KEY
 from . import icons, theme
+from .suitetoast import ask
 
 MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
           'November', 'December')
@@ -616,9 +617,11 @@ class ItemEditor(QDialog):
         if self._saving:
             return
         if self._collect() != self._original and self.isVisible():
-            answer = QMessageBox.question(self, 'Keytap', 'Discard your changes?',
-                                          QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
-            if answer != QMessageBox.Discard:
+            try:
+                discard = ask(self, 'Discard your changes?', 'What you changed will be lost.', 'Discard')
+            except RuntimeError:        # Keytap locked while it asked: the question went with the editor
+                return
+            if not discard:
                 return
         super().reject()
 

@@ -14,7 +14,6 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon
 from PySide6.QtGui import Qt as GuiQt
-from PySide6.QtWidgets import QMessageBox
 
 from . import suitetheme
 from .suitetheme import *  # noqa: F401,F403 - the suite's look, used as theme.<name>
@@ -96,11 +95,3 @@ def plain_tip(text: str) -> str:
     if not GuiQt.mightBeRichText(text):
         return text
     return f'<p style="white-space: pre-wrap">{html.escape(text)}</p>'
-
-
-def message_box(icon, text: str, buttons=QMessageBox.Ok, parent=None) -> QMessageBox:
-    """A message box of Keytap's whose words are shown as they are."""
-    box = QMessageBox(icon, 'Keytap', '', buttons, parent)
-    box.setTextFormat(Qt.PlainText)
-    box.setText(text)
-    return box

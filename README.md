@@ -21,7 +21,12 @@ somewhere of your own and run `Keytap.exe`.
 
 ## Using it
 
-Keytap sits in the tray. Click into the username box of a program, then press:
+The first time, Keytap says where it is and how it works. It runs in the
+tray, or in Hanami's tray icon while Hanami is running. It says what happened
+in a small card in the corner of the screen. News you did not just ask for,
+such as a failed sync, waits while a full-screen game is in front.
+
+Click into the username box of a program, then press:
 
 | Hotkey | What it does |
 |--------|--------------|

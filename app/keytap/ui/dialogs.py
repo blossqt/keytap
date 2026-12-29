@@ -10,7 +10,7 @@ from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFormLayout,
                                QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QPushButton, QSpinBox,
+                               QListWidgetItem, QPushButton, QSpinBox,
                                QVBoxLayout)
 
 from .. import __version__, background, hotkeys, matching, sequence, win32
@@ -18,6 +18,7 @@ from ..settings import DEFAULT_SEQUENCE, IDLE_CHOICES
 from ..vault import SERVERS, Bitwarden, Status
 from . import icons, suitesettings, theme
 from .suitesettings import SMALL, form, framed, group, label, note, section, switch
+from .suitetoast import ask, tell
 
 
 def _note(text: str) -> QLabel:
@@ -57,6 +58,7 @@ class SignInDialog(QDialog):
     def __init__(self, vault: Bitwarden, status: Status, parent=None):
         super().__init__(parent)
         theme.frost(self)
+        self.setProperty('stays_on_lock', True)     # holds nothing of the vault
         self.vault = vault
         self._console = None
         self.setWindowTitle('Sign in to Bitwarden')
@@ -66,7 +68,7 @@ class SignInDialog(QDialog):
 
         top = QHBoxLayout()
         logo = theme.Label()
-        logo.setPixmap(icons.render_app_icon(48))
+        logo.setPixmap(icons.logo(48))
         top.addWidget(logo, 0, Qt.AlignTop)
         top.addWidget(suitesettings.titled('Sign in to Bitwarden', ''), 1)
         layout.addLayout(top)
@@ -762,9 +764,8 @@ class SettingsDialog(QDialog):
         if not chosen:
             return
         keys = {item.data(Qt.UserRole)[0] for item in chosen}
-        answer = QMessageBox.question(self, 'Keytap', 'Forget the chosen programs? Keytap will no longer '
-                                      'always use a login in them.')
-        if answer != QMessageBox.Yes:
+        if not ask(self, 'Forget the chosen programs?', 'Keytap will no longer always use a login in them.',
+                   'Forget'):
             return
         for i in reversed(range(self._links.count())):
             if self._links.item(i).data(Qt.UserRole)[0] in keys:
@@ -849,9 +850,7 @@ class SettingsDialog(QDialog):
             pass
 
     def _turn_off_passkeys(self) -> None:
-        answer = QMessageBox.question(self, 'Keytap', 'Turn off passkeys? Your passkeys stay in your vault. '
-                                      'Keytap restarts.')
-        if answer == QMessageBox.Yes:
+        if ask(self, 'Turn off passkeys?', 'Your passkeys stay in your vault. Keytap restarts.', 'Turn off'):
             self.reject()
             self.controller.turn_off_passkeys()
 
@@ -890,9 +889,8 @@ class SettingsDialog(QDialog):
             self._sign_out()
 
     def _sign_out(self) -> None:
-        answer = QMessageBox.question(self, 'Keytap', 'Sign out of Bitwarden on this PC? '
-                                      'You will need to sign in again to use Keytap.')
-        if answer == QMessageBox.Yes:
+        if ask(self, 'Sign out of Bitwarden on this PC?', 'You will need to sign in again to use Keytap.',
+               'Sign out'):
             self.controller.sign_out()
             self.reject()
 
@@ -909,7 +907,7 @@ class SettingsDialog(QDialog):
         """The chosen remembered programs: any login for the website of the login each was tied to."""
         items = self._links.selectedItems()
         if not items:
-            QMessageBox.information(self, 'Keytap', 'Choose a remembered program in the list first.')
+            tell(self, 'Choose a program first', 'Pick a remembered program in the list, then try again.')
             return
         stuck = False
         for item in items:
@@ -922,10 +920,11 @@ class SettingsDialog(QDialog):
                 self._show_link(item)
             else:
                 stuck = True
-        if stuck:
-            QMessageBox.information(self, 'Keytap', 'Unlock Keytap first.' if not self.controller.unlocked else
-                                    'That login has no website saved in Bitwarden. Add the website to it there, '
-                                    'or choose another login in the picker.')
+        if stuck and not self.controller.unlocked:
+            tell(self, 'Unlock Keytap first', 'Then it can read the website of each login.')
+        elif stuck:
+            tell(self, 'That login has no website', 'Add the website to it in Bitwarden, or choose another login '
+                 'in the picker.')
 
 
 # --------------------------------------------------------------------------- how it works
@@ -934,50 +933,70 @@ class SettingsDialog(QDialog):
 class WelcomeDialog(QDialog):
     sign_in = Signal()
 
-    def __init__(self, hotkeys_now: dict[str, str], signed_in: bool, parent=None, *, first: bool = False):
-        """first: shown by itself the first time Keytap runs, when starting with Windows is suggested."""
+    def __init__(self, hotkeys_now: dict[str, str], signed_in: bool, parent=None, *, first: bool = False,
+                 in_hanami: bool = False, in_tray: bool = True):
+        """first: shown by itself the first time Keytap runs, when starting with Windows is suggested.
+        in_hanami: its tray menu is in Hanami's icon, so it has none of its own."""
         super().__init__(parent)
         theme.frost(self)
+        theme.restyle(self, theme.card_style)
+        self.setProperty('stays_on_lock', True)     # holds nothing of the vault
         self.setWindowTitle('Keytap')
         self.setWindowIcon(icons.app_icon())
         self.setMinimumWidth(460)
         layout = QVBoxLayout(self)
         top = QHBoxLayout()
         logo = theme.Label()
-        logo.setPixmap(icons.render_app_icon(48))
+        logo.setPixmap(icons.logo(48))
         top.addWidget(logo, 0, Qt.AlignTop)
-        top.addWidget(suitesettings.titled('Keytap is running', 'It runs in the tray.'), 1)
+        head = suitesettings.titled('Keytap is running', '')
+        self.where = head.layout().itemAt(1).widget()
+        self.in_tray = in_tray          # False: its icon is hidden in Settings
+        self.set_where(in_hanami)
+        top.addWidget(head, 1)
         layout.addLayout(top)
         layout.addSpacing(16)
         type_key = hotkeys_now.get('type') or 'its hotkey'
         pick_key = hotkeys_now.get('pick') or 'the other hotkey'
         steps = [
-            '<b>1.</b> Click into the username box of any program.',
-            f'<b>2.</b> Press <b>{html.escape(type_key)}</b>. Keytap types the login for that program and '
-            'presses Enter, or asks which login to use.',
-            f'<b>3.</b> In the list, tick <i>Always use</i> and it will not ask again for that '
-            f'program. <b>{html.escape(pick_key)}</b> always lets you choose.',
+            '<b>1.</b> Click into a username box.',
+            f'<b>2.</b> Press <b>{html.escape(type_key)}</b>. Keytap fills in the login and signs in. '
+            'If it is not sure which one, it asks.',
+            '<b>3.</b> Tick <i>Always use this login</i> and it will not ask again there. '
+            f'<b>{html.escape(pick_key)}</b> always asks.',
             '<b>Or click into a login box.</b> Most programs show your logins under it.',
         ]
         text = theme.Label('<br><br>'.join(steps), rich=True)
         text.setWordWrap(True)
         layout.addWidget(text)
+        layout.addSpacing(8)
         self.startup = QCheckBox('Start Keytap when I sign in to Windows')
         self.startup.setChecked(first or win32.starts_with_windows())
         layout.addWidget(self.startup)
-        buttons = QDialogButtonBox()
-        if signed_in:
-            ok = buttons.addButton('OK', QDialogButtonBox.AcceptRole)
-        else:
-            ok = buttons.addButton('Sign in to Bitwarden…', QDialogButtonBox.AcceptRole)
-            later = buttons.addButton('Later', QDialogButtonBox.RejectRole)
+        # As the suite's question box: at the right, the one that goes ahead last.
+        layout.addSpacing(8)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch(1)
+        if not signed_in:
+            later = QPushButton('Later')
+            later.setAutoDefault(False)
             later.clicked.connect(self.reject)
-            ok.clicked.connect(self.sign_in.emit)
+            row.addWidget(later)
+        ok = QPushButton('Start using Keytap' if signed_in else 'Sign in to Bitwarden…')
+        ok.setProperty('role', 'primary')
         ok.setDefault(True)
-        buttons.accepted.connect(self.accept)
-        layout.addWidget(buttons)
+        if not signed_in:
+            ok.clicked.connect(self.sign_in.emit)
+        ok.clicked.connect(self.accept)
+        row.addWidget(ok)
+        layout.addLayout(row)
         self.accepted.connect(self._apply)      # closed any other way, nothing changes
 
     def _apply(self) -> None:
         if self.startup.isChecked() != win32.starts_with_windows():
             win32.set_start_with_windows(self.startup.isChecked())
+
+    def set_where(self, in_hanami: bool) -> None:
+        self.where.setText('It keeps running with its tray icon hidden.' if not self.in_tray else
+                           "It is in Hanami's tray icon." if in_hanami else 'It runs in the tray.')

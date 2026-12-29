@@ -161,7 +161,7 @@ class SettingsTest(unittest.TestCase):
         # (what a VaultWindow does for its Settings: tests/test_vault_window.py)
         c._windows = {'vault': SimpleNamespace(refresh=made.refresh)}
         c._generation, c.card, c.hello_supported, c.typing = 0, None, True, False
-        for name in ('lock', '_forget_vault', '_refresh_vault', 'link_target', 'login_name'):
+        for name in ('lock', '_forget_vault', '_close_windows', '_refresh_vault', 'link_target', 'login_name'):
             setattr(c, name, getattr(Controller, name).__get__(c))
 
         def set_state(state):
