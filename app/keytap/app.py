@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlparse
 
-from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QProcess, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QDrag, QGuiApplication
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QDialog, QToolTip
@@ -76,7 +76,48 @@ def _verifier(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
     return salt, hashlib.scrypt(password.encode('utf-8'), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
 
 
+class _HelloOnOpen(QObject):
+    """Ask once on the first activation. Never interrupt typing or ask after switching away."""
+
+    def __init__(self, window, page, controller):
+        super().__init__(window)
+        self.page = page
+        self.controller = controller
+        self.generation = controller._generation
+        self.pending = True
+        window.installEventFilter(self)
+
+    def eventFilter(self, window, event):
+        if event.type() == QEvent.WindowActivate and self.pending:
+            QTimer.singleShot(0, self, self._ready)
+        elif event.type() in (QEvent.WindowDeactivate, QEvent.Hide, QEvent.Close):
+            self._cancel()
+        return False
+
+    def _cancel(self):
+        self.pending = False
+        self.parent().removeEventFilter(self)
+        self.deleteLater()
+
+    def _ready(self):
+        if not self.pending:
+            return
+        window, page, c = self.parent(), self.page, self.controller
+        self._cancel()
+        if (c._quitting or c._generation != self.generation or c.unlocked or not window.isActiveWindow()
+                or not page.hello_button.isVisible() or not page.hello_button.isEnabled()
+                or page.password.text() or not c.hello_on()):
+            return
+        if window is page:
+            if c.card is not window:
+                return
+        elif c._windows.get('vault') is not window or window.settings_page is not None or c.card is not None:
+            return
+        page.hello_button.click()
+
+
 class Controller(QObject):
+    _holding = None                # one target capture at a time, shared by hotkeys and field pop-ups
     _quitting = False              # quit() has begun
     _hotkeys_free = False          # let go for a hotkey box, or for good
     _restarting = False            # ...for a new copy, which waits at the socket for this one to go
@@ -260,7 +301,7 @@ class Controller(QObject):
         if action == 'escape':
             self._inline_dismiss()
             return
-        if self.typing:
+        if self.typing or self._holding is not None:
             return
         if self.card is not None:
             self.card.bring_back()
@@ -270,7 +311,40 @@ class Controller(QObject):
             self.toasts.show('Nothing to type into', 'Click into a box first, then press the hotkey.')
             return
         # Note the box first: a card of Keytap's may take the keyboard before anything is typed.
-        self.fields.hold(window, lambda: self.begin(action, window))
+        self._hold_target(window, lambda: self.begin(action, window))
+
+    def _hold_target(self, window, then) -> None:
+        """Do not queue a second fill behind a slow application or follow it into another window."""
+        if self._holding is not None or self.typing or self.card is not None or self._quitting:
+            return
+        request = self._holding = object()
+        generation = self._generation
+        progress = None
+
+        def waiting():
+            nonlocal progress
+            if (self._holding is request and self._generation == generation and not self._quitting
+                    and self.card is None and not theme.quiet_now()):
+                progress = self.toasts.show('Checking the sign-in field…')
+
+        def ready():
+            if progress is not None:
+                try:
+                    progress.close_toast()
+                except RuntimeError:
+                    pass  # Dismissed while the target was still answering.
+            if self._holding is not request:
+                return
+            self._holding = None
+            if self._generation != generation or self._quitting or self.card is not None or self.typing:
+                return
+            current = win32.foreground_window()
+            if current and current.hwnd == window.hwnd and current.pid == window.pid:
+                then()
+
+        # Most captures complete in one event turn. Avoid a flashing toast for those.
+        QTimer.singleShot(150, self, waiting)
+        self.fields.hold(window, ready)
 
     def begin(self, action: str, window) -> None:
         state = self.status.state
@@ -478,9 +552,9 @@ class Controller(QObject):
         card.submitted.connect(lambda password: self._unlock(card, password))
         card.hello.connect(lambda: self._unlock(card, None))
         card.closed.connect(lambda: self._unlock_closed(card))
+        if not card.hello_button.isHidden():
+            _HelloOnOpen(card, card, self)
         self._show_card(card, window.hwnd if window else None)
-        if self.hello_on():
-            QTimer.singleShot(150, lambda: self._unlock(card, None) if self.card is card else None)
         return card
 
     def unlock_for(self, detail: str, near_hwnd: int, then, cancelled):
@@ -1131,6 +1205,7 @@ class Controller(QObject):
     def _forget_vault(self) -> None:
         """All that came of the vault, out of memory and away: locking, and quitting."""
         self._generation += 1           # an unlock still finishing, or an answer still to come, is dropped
+        self._holding = None
         self.logins = None
         self.items = None
         self._drop_extras()
@@ -1344,7 +1419,7 @@ class Controller(QObject):
         field = self.inline.field
         self._hide_inline()
         if field is not None:
-            self.fields.hold(field.window, lambda: self.use(login, 'inline', field.window, field.page))
+            self._hold_target(field.window, lambda: self.use(login, 'inline', field.window, field.page))
 
     def _inline_acted(self, login: Login, what: str) -> None:
         """From a login's right-click menu: fill one part of it, or copy one."""
@@ -1355,20 +1430,22 @@ class Controller(QObject):
         if what in _COPY_LABELS:
             self.use(login, what, field.window)       # the keyboard stays where it is
         else:
-            self.fields.hold(field.window, lambda: self.use(login, what, field.window, field.page))
+            self._hold_target(field.window, lambda: self.use(login, what, field.window, field.page))
 
     def _inline_search(self) -> None:
         field = self.inline.field
         self._hide_inline()
         if field is not None:
-            self.fields.hold(field.window, lambda: self._choose('pick', field.window))
+            self._hold_target(field.window, lambda: self._choose('pick', field.window))
 
     def _inline_unlock(self) -> None:
         field = self.inline.field
         self._hide_inline()
         if field is not None:
-            self._pending = ('refocus', field.window)
-            self.fields.hold(field.window, lambda: self.show_unlock(field.window))
+            def unlock():
+                self._pending = ('refocus', field.window)
+                self.show_unlock(field.window)
+            self._hold_target(field.window, unlock)
 
     def _inline_mute(self) -> None:
         field = self.inline.field
@@ -1420,7 +1497,12 @@ class Controller(QObject):
     def _keep(self, name: str, dialog) -> None:
         self._windows[name] = dialog
         dialog.setAttribute(Qt.WA_DeleteOnClose)
-        dialog.destroyed.connect(lambda *_: self._windows.pop(name, None))
+
+        def remove():
+            # Qt may finish closing an old window after its replacement has opened.
+            if self._windows.get(name) is dialog:
+                self._windows.pop(name)
+        dialog.destroyed.connect(remove)
         bring_up(dialog)
 
     def _bring_back(self, name: str) -> bool:
@@ -1440,14 +1522,11 @@ class Controller(QObject):
             self._refresh_vault()
             self.load_extras()
             return
-        self._keep('vault', VaultWindow(self))
+        window = VaultWindow(self)
+        if ask_hello and self.status.state == 'locked' and self.hello_on():
+            _HelloOnOpen(window, window.lock_page, self)
+        self._keep('vault', window)
         self.load_extras()               # the logins show at once, the rest as it arrives
-        window = self._windows.get('vault')
-        if ask_hello and window is not None and self.status.state == 'locked' and self.hello_on():
-            # Opened by hand while locked: straight to Windows Hello, as Bitwarden's app does.
-            QTimer.singleShot(300, lambda: self.unlock_in(window.lock_page, None)
-                              if window.pages.currentWidget() is window.lock_page
-                              and window.settings_page is None else None)     # Settings opened since
 
     def _refresh_vault(self) -> None:
         """The vault window, and Settings if it is open there, as things are now."""

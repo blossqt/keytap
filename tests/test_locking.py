@@ -110,6 +110,100 @@ def by_bitwarden_saying_signed_out(c):
 CAUSES = (by_hand, by_command, by_idle, by_windows, by_sign_out, by_session_lost, by_bitwarden_saying_signed_out)
 
 
+class AutofillTests(unittest.TestCase):
+    def setUp(self):
+        self.c = make_controller()
+        self.window = SimpleNamespace(hwnd=42, pid=123456, is_shell=False)
+        foreground = mock.patch.object(app_module.win32, 'foreground_window', return_value=self.window)
+        self.foreground = foreground.start()
+        self.addCleanup(foreground.stop)
+        self.held = []
+        self.c.fields.hold = lambda window, then: self.held.append(then)
+        self.c.begin = mock.Mock()
+
+    def test_one_capture_per_press_burst_and_no_toast_for_a_fast_answer(self):
+        c = self.c
+        c.toasts.show = mock.Mock()
+        c.hotkey('type')
+        c.hotkey('type')
+        c._hold_target(self.window, mock.Mock())
+        self.assertEqual(len(self.held), 1)
+        self.held.pop()()
+        c.begin.assert_called_once_with('type', self.window)
+        c.toasts.show.assert_not_called()
+        c.hotkey('pick')
+        self.assertEqual(len(self.held), 1)
+
+    def test_no_delayed_fill_after_focus_change_or_lock(self):
+        c = self.c
+        c.hotkey('type')
+        self.foreground.return_value = SimpleNamespace(hwnd=43, pid=self.window.pid)
+        self.held.pop()()
+        c.begin.assert_not_called()
+        self.foreground.return_value = self.window
+        c.hotkey('type')
+        c._generation += 1
+        self.held.pop()()
+        c.begin.assert_not_called()
+
+    def test_slow_capture_has_feedback_until_ready(self):
+        c = self.c
+        toast = mock.Mock()
+        c.toasts.show = mock.Mock(return_value=toast)
+        with mock.patch.object(app_module.theme, 'quiet_now', return_value=False), \
+                mock.patch.object(app_module, 'QTimer') as timer:
+            c.hotkey('type')
+            timer.singleShot.call_args.args[-1]()
+            c.toasts.show.assert_called_once()
+            self.held.pop()()
+            toast.close_toast.assert_called_once()
+            c.begin.assert_called_once()
+
+    def test_hello_waits_for_activation_and_asks_only_once(self):
+        c = self.c
+        c.logins = c.items = None
+        c.status = Status('locked')
+        c.hello_on = lambda: True
+        c.load_extras, c.unlock_in = mock.Mock(), mock.Mock()
+        with mock.patch.object(app_module, 'bring_up', lambda window: window.show()):
+            c.show_vault()
+        window = c._windows['vault']
+        self.addCleanup(window.close)
+        c.unlock_in.assert_not_called()
+        for _ in range(3):
+            app.processEvents()
+        c.unlock_in.assert_called_once_with(window.lock_page, None)
+        window.hide()
+        window.show()
+        app.processEvents()
+        c.unlock_in.assert_called_once()
+
+    def test_hello_on_the_card_yields_to_manual_entry_and_lock(self):
+        for scenario in ('ready', 'typing', 'locked', 'closed'):
+            with self.subTest(scenario=scenario):
+                c = make_controller()
+                c.logins = c.items = None
+                c.status = Status('locked')
+                c.hello_on = lambda: True
+                c._unlock = mock.Mock()
+                with mock.patch.object(UnlockCard, 'present', lambda card, hwnd: card.show()):
+                    card = c.show_unlock(None)
+                if scenario == 'typing':
+                    card.password.setText('sample')
+                elif scenario == 'locked':
+                    c._generation += 1
+                elif scenario == 'closed':
+                    card.close()
+                for _ in range(3):
+                    app.processEvents()
+                if scenario == 'ready':
+                    c._unlock.assert_called_once_with(card, None)
+                else:
+                    c._unlock.assert_not_called()
+                if scenario != 'closed':
+                    card.close()
+
+
 class LockingTests(unittest.TestCase):
     def setUp(self):
         for patcher in (mock.patch.object(app_module.background, 'run'),
@@ -301,7 +395,7 @@ class LockingTests(unittest.TestCase):
         def picker_menu(c):
             picker = Picker([LOGIN], [], 'a.exe', '')
             c.show_card(picker, None)
-            picker._menu(picker.list.visualItemRect(picker.list.item(0)).center())
+            picker._menu(picker.list.visualRect(picker.model.index(0, 0)).center())
 
         def popup_menu(c):
             c.inline = inline = InlineMenu()

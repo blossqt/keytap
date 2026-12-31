@@ -305,11 +305,28 @@ class _ItemList(QListView):
         self.setModel(self.model_)
         self.selectionModel().currentChanged.connect(lambda *_: self.currentItemChanged.emit())
 
-    def show_items(self, shown: list, current_id: str = '') -> None:
+    def show_items(self, shown: list, current_id: str = '', scroll=None) -> None:
         """These items, the one with current_id (else the first) chosen."""
-        self.model_.show(shown)
+        if shown != self.model_.items:
+            self.model_.show(shown)
         row = next((i for i, item in enumerate(shown) if item.id == current_id), 0 if shown else -1)
         self.setCurrentRow(row)
+        if scroll is not None and row >= 0 and shown[row].id == current_id:
+            # Results may have moved after a sync. Anchor by item, including a partially visible row.
+            anchor, offset = scroll
+            top = next((i for i, item in enumerate(shown) if item.id == anchor), None)
+            if top is not None:
+                self.scrollTo(self.model_.index(top, 0), QListView.PositionAtTop)
+                bar = self.verticalScrollBar()
+                bar.setValue(bar.value() + offset)
+
+    def position(self):
+        current = self.currentIndex()
+        if not current.isValid():
+            return None
+        top = self.indexAt(QPoint(1, 1))
+        scroll = (top.data(Qt.UserRole).id, -self.visualRect(top).top()) if top.isValid() else None
+        return current.data(Qt.UserRole).id, scroll
 
     def clear(self) -> None:
         self.model_.show([])
@@ -1102,6 +1119,8 @@ class VaultWindow(QWidget):
         super().__init__()
         self.controller = controller
         self._want = ''               # an item to choose once it is listed (one just made, say)
+        self._view = None
+        self._positions = {}          # selection and scroll per filter, only while unlocked
         self._shown = None            # the item on the right, as drawn
         self._waiting = None          # (parts, then, anyway): asked for before what it needs was loaded
         self._going_on = False        # ...and now running, with what there is
@@ -1264,7 +1283,7 @@ class VaultWindow(QWidget):
         self.search.setPlaceholderText('Search your vault')
         self.search.setClearButtonEnabled(True)
         self.search.addAction(QIcon(icons.glyph('search', theme.colors().dim, 16, 1.8)), QLineEdit.LeadingPosition)
-        self.search.textChanged.connect(lambda _: self._fill_list())
+        self.search.textChanged.connect(self._search_changed)
         self.search.installEventFilter(self)
         column.addWidget(self.search)
         self.list = _ItemList()
@@ -1409,8 +1428,13 @@ class VaultWindow(QWidget):
         self.details.clear()
         self._shown = None
         self._waiting = None
+        self._want = ''
+        self._positions.clear()
+        self._view = None
         theme.forget_words()
+        self.search.blockSignals(True)
         self.search.clear()
+        self.search.blockSignals(False)
         # Sidebar pictures are keyed by the full folder name and count. Clearing
         # the list alone leaves those keys and their text metrics in this process.
         suitesettings._rows.clear()
@@ -1485,6 +1509,7 @@ class VaultWindow(QWidget):
                             len(c.archive or []) if c.has_extras('archive') else None))
         entries.append((('trash', ''), 'trash', 'Trash', len(c.trash or []) if c.has_extras('trash') else None))
 
+        scroll = self.filters.verticalScrollBar().value()
         self.filters.blockSignals(True)
         self.filters.clear()
         dim = theme.colors().dim
@@ -1501,6 +1526,7 @@ class VaultWindow(QWidget):
             self.filters.addItem(item)
         rows = [tuple(self.filters.item(i).data(Qt.UserRole) or ()) for i in range(self.filters.count())]
         self.filters.setCurrentRow(rows.index(chosen) if chosen in rows else 0)
+        self.filters.verticalScrollBar().setValue(scroll)
         self.filters.blockSignals(False)
 
     def _filter(self) -> tuple:
@@ -1513,6 +1539,13 @@ class VaultWindow(QWidget):
             self.controller.load_extras()           # again, should it have failed
         self._fill_list()
 
+    def _search_changed(self) -> None:
+        # Keep the unfiltered position, but never retain old search terms or results.
+        self._positions = {key: place for key, place in self._positions.items() if not key[2]}
+        if self._view and self._view[2]:
+            self._view = None
+        self._fill_list()
+
     def _fill_list(self) -> None:
         c = self.controller
         kind, value = self._filter()
@@ -1523,7 +1556,11 @@ class VaultWindow(QWidget):
         words = self.search.text().lower().split()
         shown = sorted((item for item in source if keep(item) and item.matches(words)),
                        key=lambda item: (item.name.lower(), item.subtitle.lower()))
-        current = self._want or (self.details.item.id if self.details.item is not None else '')
+        position = self.list.position()
+        if self._view and position:
+            self._positions[self._view] = position
+        self._view = kind, value, bool(words)
+        current, scroll = self._positions.get(self._view, (self.details.item.id if self.details.item else '', None))
         apart = kind in ('trash', 'archive')
         unknown = apart and not c.has_extras(kind)
         failed = unknown and kind in c.extras_failed
@@ -1531,7 +1568,7 @@ class VaultWindow(QWidget):
         self.loading.setVisible(waiting)
         self.list.setVisible(not waiting)
         self.list.blockSignals(True)
-        self.list.show_items(shown, current)
+        self.list.show_items(shown, self._want or current, None if self._want else scroll)
         self.list.blockSignals(False)
         if self._want and any(item.id == self._want for item in shown):
             self._want = ''
@@ -1564,9 +1601,7 @@ class VaultWindow(QWidget):
         if self._want:                        # not listed: show everything (or the trash) instead
             where = ('trash', '') if any(i.id == item_id for i in self.controller.trash or []) else \
                 ('archive', '') if any(i.id == item_id for i in self.controller.archive or []) else ('all', '')
-            self.search.blockSignals(True)
             self.search.clear()
-            self.search.blockSignals(False)
             rows = [tuple(self.filters.item(i).data(Qt.UserRole) or ()) for i in range(self.filters.count())]
             if where in rows:
                 self.filters.setCurrentRow(rows.index(where))
