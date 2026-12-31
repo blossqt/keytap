@@ -1379,12 +1379,20 @@ class VaultWindow(QWidget):
 
     # ------------------------------------------------------------------ keeping up with the vault
 
+    def sync_status(self) -> None:
+        """Reflect sync without rebuilding the list or taking focus from an edit."""
+        busy = self.controller.unlocked and getattr(self.controller, '_sync_running', False)
+        self.sync_button.setEnabled(self.controller.unlocked and not busy)
+        self.sync_button.setToolTip('Syncing…' if busy else 'Sync now (Ctrl+R)')
+        self.sync_button.setAccessibleName('Syncing' if busy else 'Sync now')
+        self.account.setText('Syncing…' if busy else self.controller.status.email or 'Bitwarden auto-type')
+
     def refresh(self) -> None:
         """Show what the controller knows now: the vault, the lock screen, or why neither."""
         controller = self.controller
         state = controller.status.state
-        self.account.setText(controller.status.email or 'Bitwarden auto-type')
-        for button in (self.sync_button, self.lock_button, self.new_button, self.tools_button):
+        self.sync_status()
+        for button in (self.lock_button, self.new_button, self.tools_button):
             button.setEnabled(controller.unlocked)
         if self.settings_page is not None:
             self.settings_page.refresh()                # login names go with the lock

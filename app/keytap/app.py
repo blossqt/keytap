@@ -77,6 +77,26 @@ def _verifier(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
     return salt, hashlib.scrypt(password.encode('utf-8'), salt=salt, n=2 ** 14, r=8, p=1, dklen=32)
 
 
+def _retry_picker(controller, window):
+    """A retry takes a new reading and asks for a choice. Never retain or replay a credential."""
+    generation, hwnd, pid = controller._generation, window.hwnd, window.pid
+
+    def retry():
+        if controller._generation != generation or not controller.unlocked or controller._quitting:
+            return
+        target = win32.foreground_window()
+        if target is None or (target.hwnd, target.pid) != (hwnd, pid):
+            controller.toasts.show('Sign-in window changed',
+                                   f'Click the sign-in field and press {controller.settings.hotkeys["pick"]}.')
+            return
+        controller._hold_target(target, lambda: controller.begin('pick', target))
+    return 'Choose again', retry
+
+
+def _first_step(window, page, login):
+    return window.hwnd, matching.page_site(page), login.id, time.monotonic(), window.pid
+
+
 class _HelloOnOpen(QObject):
     """Ask once on the first activation. Never interrupt typing or ask after switching away."""
 
@@ -164,7 +184,7 @@ class Controller(QObject):
         self._dismissed = None         # a box whose pop-up was closed; not shown again until left
         self._inline_rect = None
         self.hello_supported = False   # Windows Hello set up on this PC; asked once, off the UI thread
-        self._just_typed = None        # (hwnd, website, login id, when): typed into a username-first page
+        self._just_typed = None        # successful username step (hwnd, website, login id, when, pid)
 
         self.hotkeys = Hotkeys(self)
         self.hotkeys.pressed.connect(self.hotkey)
@@ -368,10 +388,12 @@ class Controller(QObject):
             return                  # locked since this was asked for
         # On a web page (a browser's, or an app's built-in one), the page's website decides.
         page = self.fields.page(window)
-        matches = matching.find(window, self.logins, self.settings.links, page, self._just(window, page))
+        just = self._just(window, page)
+        matches = matching.find(window, self.logins, self.settings.links, page, just)
         if action == 'type':
             login = matching.sure_choice(matches)
-            if login is not None:
+            # Never silently switch accounts on a password page after a username step.
+            if login is not None and (not just or login.id == just):
                 self.use(login, 'all', window, page)
                 return
         site = matching.page_site(page)
@@ -393,29 +415,36 @@ class Controller(QObject):
 
     def _picked(self, window, login: Login, what: str, remember: str, page: str = '') -> None:
         """remember: '' (no), 'login' (always this login) or 'site' (any login for its website)."""
-        if not self.unlocked:
-            return
-        # A sync or edit may have replaced the selection while the card was visible.
-        current = next((item for item in self.logins if item.id == login.id), None)
-        if current != login:
-            self.toasts.show('Login changed', 'Choose the login again to use its latest details.')
-            return
-        site = matching.main_site(login) if remember == 'site' else ''
-        if remember and not matching.unsure_place(window, page):
-            links = self.settings.links
-            links[matching.link_key(window, page)] = matching.SITE_LINK + site if site else login.id
-            self.settings.links = links
-        self.use(login, what, window, page)
+        self.use(login, what, window, page, remember)
 
-    def use(self, login: Login, what: str, window, page: str = '') -> None:
+    def use(self, login: Login, what: str, window, page: str = '', remember: str = '') -> None:
         """page: the web page the login was chosen for, as fields.page said it then. Nothing goes
         into a box whose page is no longer that."""
-        if not self.unlocked:
-            return
-        if login.reprompt:
-            self._confirm(login, lambda: self._use(login, what, window, page), window)
-        else:
+        def current():
+            if not self.unlocked:
+                return False
+            # A sync can replace a login while the picker, inline menu or verification card is open.
+            if next((item for item in self.logins if item.id == login.id), None) != login:
+                self.toasts.show('Login changed', 'Choose the login again to use its latest details.',
+                                 action=_retry_picker(self, window))
+                return False
+            return True
+
+        def proceed():
+            if not current():
+                return
+            if remember and what != 'website' and not matching.unsure_place(window, page):
+                site = matching.main_site(login) if remember == 'site' else ''
+                links = self.settings.links
+                links[matching.link_key(window, page)] = matching.SITE_LINK + site if site else login.id
+                self.settings.links = links
             self._use(login, what, window, page)
+
+        if login.reprompt:
+            if current():
+                self._confirm(login, proceed, window)
+        else:
+            proceed()
 
     def _use(self, login: Login, what: str, window, page: str = '') -> None:
         if not self.unlocked:
@@ -472,42 +501,46 @@ class Controller(QObject):
                 return              # locked meanwhile
             if result is None:
                 self.toasts.show('Nothing typed', f'{window.exe or "That program"} took too long to answer.',
-                                 error=True, action=('Copy password', lambda: self.copy(login.password, 'password')))
+                                 error=True, action=_retry_picker(self, window))
             elif result.outcome == 'nothing':
                 self._keys(window, login, what, text, copy_code, page)
             elif result.outcome == 'changed':
                 self._page_changed()
             elif result.outcome == 'failed':
-                self.toasts.show('Nothing typed', f'Could not fill the {result.detail or "login"} box. Click '
-                                 f'into it and press {self.settings.hotkeys["type"]} again.', error=True,
-                                 action=('Copy password', lambda: self.copy(login.password, 'password')))
+                self.toasts.show('Nothing typed', f'Could not fill the {result.detail or "login"} field. '
+                                 'Select the field and choose the login again.', error=True,
+                                 action=_retry_picker(self, window))
             else:
-                if password is not None and result.username and not result.password and not login.sequence:
-                    # The username now, the password on the next page - where this login is offered first.
-                    self._just_typed = (window.hwnd, matching.page_site(field.page if field else ''), login.id,
-                                        time.monotonic())
+                first = bool(result.username and not result.password and login.password and not login.sequence)
+                if first:
+                    # Browsers can report the page during capture without a watched field.
+                    self._just_typed = _first_step(window, page or (field.page if field else ''), login)
+                elif result.password:
+                    self._just_typed = None
                 if send and not result.submitted:
                     self.toasts.show('Filled in', 'Press Enter to sign in.')
-                self._typed(typer.DONE, None, window, login, copy_code)
+                self._typed(typer.DONE, None, window, login, copy_code and not first)
         self.fields.fill(window, username, password, send, (self.settings.compat_typing, self.settings.key_delay),
                          filled, page)
 
     def _keys(self, window, login: Login, what: str, text: str, copy_code: bool, page: str = '') -> None:
         """Typed where the keyboard is, key by key, as a sequence says."""
+        first = what == 'username'
         if what in ('all', 'inline') and self._in_password_box(window):
             text = sequence.from_password_box(text)
-        elif what in ('all', 'inline') and self._in_identifier_box(window) and not login.sequence:
+        elif (what in ('all', 'inline') and self._in_identifier_box(window) and not login.sequence
+              and '{USERNAME}' in text.upper()):
             # The username now, the password on the next page - where this login is offered first.
             text = sequence.from_identifier_box(text)
-            self._just_typed = (window.hwnd, matching.page_site(self.field.page), login.id, time.monotonic())
+            first = True
         try:
             steps = sequence.compile(text, login, lambda: totp.code(login.totp))
         except (sequence.SequenceError, totp.TotpError) as error:
             self.toasts.show('Nothing typed', str(error), error=True)
             return
-        self._type(steps, window, login, copy_code=copy_code, page=page)
+        self._type(steps, window, login, copy_code=copy_code and not first, page=page, first=first)
 
-    def _type(self, steps, window, login: Login, copy_code: bool = False, page: str = '') -> None:
+    def _type(self, steps, window, login: Login, copy_code: bool = False, page: str = '', first=False) -> None:
         if not win32.user32.IsWindow(window.hwnd):
             self.toasts.show('Nothing typed', 'That window has closed.')
             return
@@ -521,6 +554,8 @@ class Controller(QObject):
         def done(outcome, error):
             self.typing = False
             if generation == self._generation:
+                if error is None and outcome == typer.DONE:
+                    self._just_typed = _first_step(window, page, login) if first and login.password else None
                 self._typed(outcome, error, window, login, copy_code)
 
         def given_back(ok: bool | None):
@@ -534,7 +569,7 @@ class Controller(QObject):
             if not ok:
                 self.typing = False
                 self.toasts.show('Nothing typed', 'The keyboard focus did not return to that box. Click '
-                                 f'into it and press {self.settings.hotkeys["type"]} again.', error=True)
+                                 'the field and choose the login again.', error=True, action=_retry_picker(self, window))
                 return
             background.run(lambda: typer.type_steps(steps, window.pid, compat=compat, key_delay_ms=delay), done)
         # Only into the box it came from: a program may put the keyboard somewhere else on coming back.
@@ -549,10 +584,10 @@ class Controller(QObject):
             self.toasts.show('Typing failed', str(error), error=True)
         elif outcome == typer.FOCUS_LOST:
             self.toasts.show('Typing stopped', 'Another window came to the front before typing finished.',
-                             error=True)
+                             error=True, action=_retry_picker(self, window))
         elif outcome == typer.KEYS_HELD:
             self.toasts.show('Nothing typed', 'Let go of Ctrl, Alt and Shift once the hotkey is pressed.',
-                             error=True)
+                             error=True, action=_retry_picker(self, window))
         elif outcome == typer.BLOCKED:
             self.toasts.show('Windows will not let Keytap type there',
                              f'{window.exe or "That program"} runs as administrator.', error=True,
@@ -977,13 +1012,14 @@ class Controller(QObject):
         else:
             self._drop_extras()
 
-    def _take_items(self, found: list[Item]) -> None:
+    def _take_items(self, found: list[Item], index: LoginIndex | None = None) -> None:
         """The vault's items as bw listed them (made into Items off the UI thread: 3,000 took 20 ms):
         the window's, and the logins auto-type uses."""
         self.items = found
+        self._items_revision = getattr(self, '_items_revision', 0) + 1
         self.logins = [item.login for item in found if item.login is not None and not item.deleted
                        and not item.archived]
-        self._login_index = LoginIndex(self.logins)
+        self._login_index = index or LoginIndex(self.logins)
 
     def _changed(self) -> None:
         """Something in the vault was made or changed here: everything that follows the vault, now."""
@@ -1238,6 +1274,7 @@ class Controller(QObject):
         self._uses = None
         self._login_index = None
         self._just_typed = None
+        self._sync_running = self._sync_notice = False
         self.logins = None
         self.items = None
         self._drop_extras()
@@ -1300,31 +1337,67 @@ class Controller(QObject):
         if not self.unlocked:
             return
         self._sync_due = False
+        if getattr(self, '_sync_running', False):
+            # A manual request joining a timed sync still gets a completion message.
+            if not quiet:
+                self._sync_notice = True
+            return
+        if not self.vault.unlocked:  # Windows Hello's local snapshot, before the automatic sync
+            if not quiet:
+                self._sync_notice = True
+            return
 
+        self._sync_running = True
+        self._sync_notice = not quiet or getattr(self, '_sync_notice', False)
         generation = self._generation
+        revision = getattr(self, '_items_revision', 0)
+
+        def status():
+            window = self._windows.get('vault')
+            if window is not None:
+                window.sync_status()
+
+        def read():
+            if generation != self._generation:
+                return None
+            found = items.of(self.vault.items())
+            index = LoginIndex(item.login for item in found if item.login is not None
+                               and not item.deleted and not item.archived)
+            return found, index
 
         def work():
             self.vault.sync()
-            return items.of(self.vault.items())
+            return read()
 
-        def done(found, error):
+        def done(result, error):
+            nonlocal revision
             if generation != self._generation or not self.unlocked:
                 return
+            if error is None and revision != getattr(self, '_items_revision', 0):
+                # An edit finished while this list was in flight. Read the updated local copy
+                # without another network sync or a flash of the old credentials.
+                revision = self._items_revision
+                background.run(read, done)
+                return
+            notify = self._sync_notice
+            self._sync_running = self._sync_notice = False
+            status()
             if isinstance(error, NotSignedIn):
                 self._session_lost()
                 return
             if error is not None:
-                if not quiet:
+                if notify:
                     self.toasts.later('Could not sync', f'{str(error).rstrip(".")}. Using the copy on this PC.', error=True)
                 self._extras_outdated()        # from the copy on this PC, then
                 return
-            self._take_items(found)
+            self._take_items(*result)
             self._refresh_vault()
             self._extras_outdated()
             self._sync_passkeys()
             self._keep_logins()
-            if not quiet:
+            if notify:
                 self.toasts.show('Synced', f'{len(self.items)} items in your vault.')
+        status()
         background.run(work, done)
 
     def link_target(self, value: str) -> str:
@@ -1385,9 +1458,9 @@ class Controller(QObject):
         now_on = matching.page_site(page)
         if self._just_typed is None or not now_on:
             return ''
-        hwnd, site, login_id, when = self._just_typed
+        hwnd, site, login_id, when, pid = self._just_typed
         fresh = time.monotonic() - when < JUST_TYPED_SECONDS
-        return login_id if fresh and hwnd == window.hwnd and site == now_on else ''
+        return login_id if fresh and hwnd == window.hwnd and pid == window.pid and site == now_on else ''
 
     def _identifier_wanted(self, field, page: str) -> bool:
         """Whether a username box with no password box beside it is a sign-in's first step: on a

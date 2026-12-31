@@ -381,9 +381,9 @@ class Picker(Card):
         self._done = True
         remember = '' if action == 'website' or self.remember.isHidden() or not self.remember.isChecked() else \
             'site' if not self.whole_site.isHidden() and self.whole_site.isChecked() else 'login'
-        self.hide()
-        self.chosen.emit(login, action, remember)
+        # Release the controller's active card before it tries to open a verification prompt.
         self.close()
+        self.chosen.emit(login, action, remember)
 
     def _new(self) -> None:
         self._leave_for(self.new_login)
@@ -395,9 +395,8 @@ class Picker(Card):
         if self._done:
             return
         self._done = True
-        self.hide()
-        requested.emit()
         self.close()
+        requested.emit()
 
     def _menu(self, pos) -> None:
         index = self.list.indexAt(pos)

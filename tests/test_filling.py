@@ -360,7 +360,7 @@ class Lite(type('LiteBase', (), {name: vars(Controller)[name] for name in BORROW
         self.asked.append((username, password, send))
         then(self.outcome)
 
-    def _type(self, steps, window, login, copy_code=False, page=''):
+    def _type(self, steps, window, login, copy_code=False, page='', first=False):
         self.keyed.append(steps)
 
     def _hide_inline(self):
