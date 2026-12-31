@@ -81,12 +81,13 @@ class Card(QWidget):
     """A rounded card with a soft shadow, in front of everything, taking the keyboard."""
     closed = Signal()
 
-    def __init__(self, width: int):
+    def __init__(self, width: int, *, quick: bool = False):
         super().__init__(None, Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint
                          | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        theme.frost(self, own_mode=True)       # light or dark by what is behind it
+        self._quick = quick
+        theme.frost(self, fade=not quick, own_mode=True)       # light or dark by what is behind it
         self.setWindowIcon(icons.app_icon())
         self.setFixedWidth(width + 2 * SHADOW)
         theme.restyle(self, theme.card_style)
@@ -115,6 +116,11 @@ class Card(QWidget):
         row.addLayout(text, 1)
         self.body.addLayout(row)
         return sub
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._quick:
+            theme.fade_in(self, theme.QUICK, window=True)
 
     def present(self, near_hwnd: int | None = None) -> None:
         """Show the card over the given window (else mid-screen) and give it the keyboard."""

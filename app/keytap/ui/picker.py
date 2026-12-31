@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, Signal
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QCheckBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QPushButton,
+from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLineEdit, QListView, QMenu, QPushButton,
                                QStyle, QStyledItemDelegate)
 
 from ..matching import HINT, JUST, LINKED, PAGE, SITE, URI, main_site, saved_for, search_site, site_word
@@ -14,21 +14,47 @@ from .suitebloom import Blossom
 
 ROW_HEIGHT = 46
 VISIBLE_ROWS = 7
-MAX_ROWS = 300
 _TAGS = {JUST: 'Just used', LINKED: 'Always', URI: 'Matches', PAGE: 'Matches', SITE: 'Same site',
          HINT: 'Suggested'}
 
 # (action, menu label, shortcut) - the shortcuts work while the search box has the keyboard.
 ACTIONS = (
-    ('all', 'Type it all', 'Return'),
-    ('username', 'Type the username', 'Ctrl+U'),
-    ('password', 'Type the password', 'Ctrl+P'),
-    ('totp', 'Type the verification code', 'Ctrl+T'),
+    ('all', 'Fill login', 'Return'),
+    ('username', 'Fill username', 'Ctrl+U'),
+    ('password', 'Fill password', 'Ctrl+P'),
+    ('totp', 'Fill verification code', 'Ctrl+T'),
     (None, None, None),
-    ('copy_username', 'Copy the username', 'Ctrl+Shift+U'),
-    ('copy_password', 'Copy the password', 'Ctrl+Shift+C'),
-    ('copy_totp', 'Copy the verification code', 'Ctrl+Shift+T'),
+    ('copy_username', 'Copy username', 'Ctrl+Shift+U'),
+    ('copy_password', 'Copy password', 'Ctrl+Shift+C'),
+    ('copy_totp', 'Copy verification code', 'Ctrl+Shift+T'),
 )
+
+
+class _Logins(QAbstractListModel):
+    """Keep the ranked logins in Python. Only visible rows need Qt data."""
+
+    def __init__(self, matches, parent):
+        super().__init__(parent)
+        self.rows = []
+        self.strength = {m.login.id: m.strength for m in matches}
+
+    def replace(self, rows):
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid() or not 0 <= index.row() < len(self.rows):
+            return None
+        login = self.rows[index.row()]
+        if role == Qt.UserRole:
+            return login, self.strength.get(login.id, '')
+        if role == Qt.AccessibleTextRole:
+            return f'{login.name} {login.username}'.strip()
+        return None
 
 
 class _Delegate(QStyledItemDelegate):
@@ -90,30 +116,54 @@ class Picker(Card):
     new_login = Signal()          # a login for this program or page is to be made instead
 
     def __init__(self, logins, matches, target_label: str, remember_label: str = '', site_choice: bool = False):
-        super().__init__(460)
-        self._logins = sorted(logins, key=lambda l: (not l.favorite, l.name.lower(), l.username.lower()))
-        self._matches = matches
-        self._strength = {m.login.id: m.strength for m in matches}
+        super().__init__(460, quick=True)
+        self.model = _Logins(matches, self)
+        self._logins = [m.login for m in matches] + sorted(
+            (login for login in logins if login.id not in self.model.strength),
+            key=lambda login: (not login.favorite, login.name.lower(), login.username.lower()))
+        self._selected = None  # An explicit choice, distinct from the first result of a search.
+        self._action_login = None
         self._done = False
         self._menu_open = False
-        self.header('Choose a login', f'to fill {target_label}' if target_label else '')
+        self.body.setSpacing(12)
+        target = self.header('Choose a login', target_label)
+        target.setAccessibleName(target_label)
+        target.setText(target.fontMetrics().elidedText(target_label, Qt.ElideMiddle, 380))
 
+        search_row = QHBoxLayout()
+        search_row.setSpacing(8)
         self.search = QLineEdit()
+        self.search.setAccessibleName('Search logins')
         self.search.setPlaceholderText('Search your vault')
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._refill)
         self.search.installEventFilter(self)
-        self.body.addWidget(self.search)
+        search_row.addWidget(self.search, 1)
+        self.new_button = QPushButton()
+        self.new_button.setAccessibleName('New login')
+        self.new_button.setToolTip('New login (Ctrl+N)')
+        self.new_button.setFixedSize(34, 34)
+        self.new_button.setStyleSheet('QPushButton { padding: 0px; }')
+        self.new_button.setCursor(Qt.PointingHandCursor)
+        self.new_button.clicked.connect(self._new)
+        search_row.addWidget(self.new_button)
+        self.body.addLayout(search_row)
+        self.mode_changed()
 
-        self.list = QListWidget()
+        self.list = QListView()
+        self.list.setModel(self.model)
+        self.list.setAccessibleName('Logins')
+        self.list.setUniformItemSizes(True)
+        self.list.setEditTriggers(QListView.NoEditTriggers)
         self.list.setItemDelegate(_Delegate(self.list))
         self.list.setMouseTracking(True)
-        self.list.setFixedHeight(ROW_HEIGHT * VISIBLE_ROWS + 4)
-        self.list.setVerticalScrollMode(QListWidget.ScrollPerPixel)
+        self.list.setFixedHeight(ROW_HEIGHT * min(VISIBLE_ROWS, max(3, len(self._logins))) + 4)
+        self.list.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.list.setResizeMode(QListWidget.Adjust)
+        self.list.setResizeMode(QListView.Adjust)
         self.list.setFocusPolicy(Qt.NoFocus)
-        self.list.itemDoubleClicked.connect(lambda item: self._choose('all'))
+        self.list.doubleClicked.connect(lambda _: self._choose('all'))
+        self.list.clicked.connect(self._selected_row)
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._menu)
         self.body.addWidget(self.list)
@@ -121,19 +171,22 @@ class Picker(Card):
         self.empty = theme.Label()
         self.empty.setProperty('role', 'dim')
         self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setFixedHeight(self.list.height())
+        self.empty.setWordWrap(True)
         self.empty.hide()
         self.body.addWidget(self.empty)
+        self.body.addStretch(1)  # Keep search in place when the options below disappear.
 
-        self.remember = QCheckBox(f'{remember_label}  (Alt+A)' if remember_label else '')
+        self.remember = QCheckBox()
+        if remember_label:
+            self._label(self.remember, remember_label, 'Alt+A')
         self.remember.setVisible(bool(remember_label))
-        self.remember.setFocusPolicy(Qt.NoFocus)
         self.body.addWidget(self.remember)
         if remember_label:
             QShortcut(QKeySequence('Alt+A'), self, activated=self.remember.toggle)
         # Or every login for the chosen one's website - other accounts there too.
         self._site_choice = bool(remember_label) and site_choice
         self.whole_site = QCheckBox()
-        self.whole_site.setFocusPolicy(Qt.NoFocus)
         self.whole_site.setVisible(False)
         self.whole_site.toggled.connect(lambda on: on and self.remember.setChecked(True))
         self.remember.toggled.connect(lambda on: on or self.whole_site.setChecked(False))
@@ -142,18 +195,31 @@ class Picker(Card):
             QShortcut(QKeySequence('Alt+W'), self,
                       activated=lambda: not self.whole_site.isHidden() and self.whole_site.toggle())
 
-        hint = theme.Label('Enter types it all  ·  Ctrl+U username  ·  Ctrl+P password  ·  Ctrl+T code\n'
-                      'Right-click a login to copy from it instead')
-        hint.setProperty('role', 'dim')
-        hint.setFont(theme.font(9))
-        hint.setWordWrap(True)
-        self.body.addWidget(hint)
-        self.new_button = QPushButton(f'New login for {target_label}  (Ctrl+N)' if target_label else 'New login  (Ctrl+N)')
-        self.mode_changed()
-        self.new_button.setFocusPolicy(Qt.NoFocus)
-        self.new_button.setCursor(Qt.PointingHandCursor)
-        self.new_button.clicked.connect(self._new)
-        self.body.addWidget(self.new_button)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.fill_button = QPushButton('Fill login')
+        self.fill_button.setProperty('role', 'primary')
+        self.password_button = QPushButton('Password')
+        self.code_button = QPushButton('Code')
+        for button, action, hint in (
+                (self.fill_button, 'all', 'Fill login (Enter)'),
+                (self.password_button, 'password', 'Fill password (Ctrl+P)'),
+                (self.code_button, 'totp', 'Fill verification code (Ctrl+T)')):
+            button.setToolTip(hint)
+            button.setAccessibleName(hint)
+            button.setCursor(Qt.PointingHandCursor)
+            button.clicked.connect(lambda checked=False, a=action: self._choose(a))
+            actions.addWidget(button, int(action == 'all'))
+        self.more_button = QPushButton('More')
+        self.more_button.setToolTip('Fill or copy a field')
+        self.more_button.setCursor(Qt.PointingHandCursor)
+        self.more_button.clicked.connect(self._more)
+        actions.addWidget(self.more_button)
+        self.clear_button = QPushButton('Clear search')
+        self.clear_button.clicked.connect(self._clear_search)
+        self.clear_button.setCursor(Qt.PointingHandCursor)
+        actions.addWidget(self.clear_button)
+        self.body.addLayout(actions)
         QShortcut(QKeySequence('Ctrl+N'), self, activated=self._new)
 
         for action, _, keys in ACTIONS:
@@ -162,9 +228,18 @@ class Picker(Card):
         self.blossom = Blossom(self, theme.BLOSSOM, corner=(1, 1), strength=(0.95, 0.62), bed=False,
                                under=(0.6, 0.36))
         self._suite_read = theme.FLOWER_READ        # its glass, a little thicker for it
-        self.list.currentItemChanged.connect(lambda *_: self._show_site())
+        self.list.selectionModel().currentChanged.connect(self._selected_row)
         self._refill()
-        self._show_site()
+
+    @staticmethod
+    def _label(box, text, shortcut):
+        box.setAccessibleName(text)
+        short = box.fontMetrics().elidedText(text, Qt.ElideMiddle, 332)
+        box.setText(f'{short.replace("&", "&&")}  ({shortcut})')
+
+    def _clear_search(self):
+        self.search.clear()
+        self.search.setFocus()
 
     def mode_changed(self) -> None:
         """The card went light or dark (theme.frost's own_mode): its icon is coloured to match."""
@@ -176,56 +251,79 @@ class Picker(Card):
     def _rows(self, query: str):
         words = query.lower().split()
         if not words:
-            suggested = [m.login for m in self._matches]
-            ids = {login.id for login in suggested}
-            return suggested + [login for login in self._logins if login.id not in ids]
+            return self._logins
 
         # A website's name ("gmail.com") finds the logins saved for that website, not every
         # username at gmail.com.
         sites = {word: search_site(word) for word in words}
+        if len(words) == 1 and not sites[words[0]]:
+            word = words[0]
+            return [login for login in self._logins
+                    if word in login.name.lower() or word in login.username.lower()
+                    or any(word in uri.lower() for uri in login.uris)]
 
         def hit(login) -> bool:
             named = ' '.join((login.name, *login.uris)).lower()
             haystack = f'{named} {login.username.lower()}'
             return all(saved_for(login, sites[word]) or word in named or site_word(word, login.name)
                        if sites[word] else word in haystack for word in words)
-        suggested = [m.login for m in self._matches if hit(m.login)]
-        ids = {login.id for login in suggested}
-        return suggested + [login for login in self._logins if login.id not in ids and hit(login)]
+        return [login for login in self._logins if hit(login)]
 
     def _refill(self) -> None:
-        self.list.clear()
-        rows = self._rows(self.search.text())[:MAX_ROWS]
-        for login in rows:
-            item = QListWidgetItem()
-            item.setData(Qt.UserRole, (login, self._strength.get(login.id, '')))
-            item.setData(Qt.AccessibleTextRole, f'{login.name} {login.username}')
-            self.list.addItem(item)
-        if rows:
-            self.list.setCurrentRow(0)
+        rows = self._rows(self.search.text())
+        if rows and rows == self.model.rows:
+            return  # Same ordered logins, including the selected row and any partial scroll.
+        selected = self._selected
+        row = next((i for i, login in enumerate(rows) if login.id == selected), -1) if selected else -1
+        self.model.replace(rows)
+        self.list.setCurrentIndex(self.model.index(max(0, row), 0))
+        # currentChanged also fires for the automatic choice. Only keep a manual choice.
+        self._selected = selected if row >= 0 else None
         self.list.setVisible(bool(rows))
         self.empty.setVisible(not rows)
         if not rows:
+            self._update_actions()
             query = self.search.text().strip()
-            self.empty.setText(f'Nothing in your vault matches “{query}”' if query
-                               else 'Your vault has no logins yet')
-            self.empty.setFixedHeight(ROW_HEIGHT * VISIBLE_ROWS + 4)
+            short = self.empty.fontMetrics().elidedText(query, Qt.ElideMiddle, 364)
+            self.empty.setText(f'No logins match “{short}”.' if query else 'Your vault has no logins yet.')
 
     def current(self):
-        item = self.list.currentItem()
-        return item.data(Qt.UserRole)[0] if item else None
+        index = self.list.currentIndex()
+        return self.model.rows[index.row()] if index.isValid() else None
 
-    def _show_site(self) -> None:
+    def _selected_row(self, index):
+        if index.isValid():
+            self._selected = self.model.rows[index.row()].id
+            self._update_actions()
+
+    def _update_actions(self) -> None:
         login = self.current()
+        if self._action_login is not login:
+            self.remember.setChecked(False)
+        self._action_login = login
+        for button in (self.fill_button, self.more_button, self.password_button):
+            button.setVisible(login is not None)
+            button.setEnabled(login is not None)
+        self.password_button.setEnabled(bool(login and login.password))
+        self.code_button.setVisible(bool(login and login.totp))
+        self.clear_button.setVisible(login is None and bool(self.search.text()))
+        self.remember.setVisible(bool(self.remember.text()) and login is not None)
+        self.remember.setEnabled(login is not None)
         site = main_site(login) if self._site_choice and login is not None else ''
-        self.whole_site.setText(f'Any login for {site}, not only this one  (Alt+W)')
+        if site:
+            self._label(self.whole_site, f'Use any login for {site}', 'Alt+W')
         self.whole_site.setVisible(bool(site))
 
     # ------------------------------------------------------------------ choosing
 
+    @staticmethod
+    def _available(login, action):
+        field = action.removeprefix('copy_')
+        return login is not None and (field == 'all' or bool(getattr(login, field, None)))
+
     def _choose(self, action: str) -> None:
         login = self.current()
-        if login is None or self._done:
+        if self._done or not self._available(login, action):
             return
         self._done = True
         remember = '' if self.remember.isHidden() or not self.remember.isChecked() else \
@@ -243,11 +341,19 @@ class Picker(Card):
         self.close()
 
     def _menu(self, pos) -> None:
-        item = self.list.itemAt(pos)
-        if item is None:
+        index = self.list.indexAt(pos)
+        if not index.isValid():
             return
-        self.list.setCurrentItem(item)
+        self.list.setCurrentIndex(index)
+        self._open_menu(self.list.viewport().mapToGlobal(pos))
+
+    def _more(self) -> None:
+        self._open_menu(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
+
+    def _open_menu(self, point) -> None:
         login = self.current()
+        if login is None or self._done:
+            return
         menu = QMenu(self)
         for action, label, keys in ACTIONS:
             if action is None:
@@ -255,15 +361,10 @@ class Picker(Card):
                 continue
             entry = menu.addAction(label, lambda a=action: self._choose(a))
             entry.setShortcut(QKeySequence(keys))
-            if action.endswith('totp') and not login.totp:
-                entry.setEnabled(False)
-            if action.endswith('username') and not login.username:
-                entry.setEnabled(False)
-            if action.endswith('password') and not login.password:
-                entry.setEnabled(False)
+            entry.setEnabled(self._available(login, action))
         self._menu_open = True
         try:
-            menu.exec(self.list.viewport().mapToGlobal(pos))
+            menu.exec(point)
         finally:
             self._menu_open = False
             menu.deleteLater()
@@ -277,8 +378,8 @@ class Picker(Card):
             if key in (Qt.Key_Up, Qt.Key_Down, Qt.Key_PageUp, Qt.Key_PageDown):
                 step = {Qt.Key_Up: -1, Qt.Key_Down: 1, Qt.Key_PageUp: -VISIBLE_ROWS,
                         Qt.Key_PageDown: VISIBLE_ROWS}[key]
-                row = max(0, min(self.list.count() - 1, self.list.currentRow() + step))
-                self.list.setCurrentRow(row)
+                row = max(0, min(self.model.rowCount() - 1, self.list.currentIndex().row() + step))
+                self.list.setCurrentIndex(self.model.index(row, 0))
                 return True
         return super().eventFilter(watched, event)
 

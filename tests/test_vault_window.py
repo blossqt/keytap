@@ -72,6 +72,46 @@ class VaultWindowTest(unittest.TestCase):
     def select(self, name: str) -> None:
         self.window.list.setCurrentRow(self.names().index(name))
 
+    def test_filter_search_and_sync_return_to_the_same_item_and_scroll_position(self):
+        w = self.window
+        logins = [Login(str(i), f'Account {i:03}', f'user{i}', favorite=i % 2 == 0) for i in range(100)]
+        self.controller.items = sample_controller(logins).items
+        w.refresh()
+        w.show()
+        app.processEvents()
+        w.list.setCurrentRow(61)
+        bar = w.list.verticalScrollBar()
+        bar.setValue(bar.value() + 15)
+        place = w.list.position()
+        self.assertGreater(bar.value(), 0)
+        w.filters.setCurrentRow(1)
+        w.list.setCurrentRow(12)
+        favorite = w.details.item.id
+        w.filters.setCurrentRow(0)
+        self.assertEqual(w.list.position(), place)
+        w.search.setText('user93')
+        self.assertEqual(w.details.item.id, '93')
+        w.filters.setCurrentRow(1)
+        self.assertEqual(w.search.text(), 'user93')
+        self.assertIsNone(w.details.item)
+        w.search.clear()
+        self.assertEqual(w.details.item.id, favorite)
+        w.filters.setCurrentRow(0)
+        self.assertEqual(w.list.position(), place)
+        self.controller.items = sample_controller([Login('extra', 'AAA'), *logins]).items
+        w.refresh()
+        app.processEvents()
+        self.assertEqual(w.list.position(), place)
+        self.assertIs(w.details.item, self.controller.items[62])
+        w.search.setText('user6')
+        self.controller.unlocked = False
+        self.controller.status.state = 'locked'
+        w.refresh()
+        self.assertFalse(w._positions)
+        self.assertIsNone(w._view)
+        self.assertFalse(w.search.text())
+        self.assertFalse(w.list.count())
+
     def test_lists_sorted_with_filters_and_folders(self):
         self.assertEqual(self.names(), ['android.instagram.com', 'Bank', 'GitHub', 'Steam Community',
                                         'store.steampowered.com'])
@@ -274,8 +314,9 @@ class RememberTests(unittest.TestCase):
         from keytap.ui.picker import Picker
         picker = Picker(LOGINS, matching.find(matching_window(), LOGINS, {}), 'steam.exe',
                         'Always use this login in steam.exe', site_choice=site_choice)
-        picker.list.setCurrentRow(next(i for i in range(picker.list.count())
-                                       if picker.list.item(i).data(Qt.UserRole)[0].id == login_id))
+        row = next(i for i in range(picker.model.rowCount())
+                   if picker.model.index(i, 0).data(Qt.UserRole)[0].id == login_id)
+        picker.list.setCurrentIndex(picker.model.index(row, 0))
         if 'login' in ticks:
             picker.remember.setChecked(True)
         if 'site' in ticks:
@@ -824,21 +865,21 @@ class SettingsPageTest(unittest.TestCase):
                            if not hasattr(keytap_app.Controller, name)})
         c.status, c.logins, c.items, c._windows = controller.status, None, None, {}
         c.hello_on = lambda: True
+        c._generation, c.card = 0, None
         c.load_extras, c.unlock_in = mock.Mock(), mock.Mock()
         c.apply_hotkeys, c.apply_inline, c._update_tray = mock.Mock(), mock.Mock(), mock.Mock()
-        timer = mock.Mock()                             # Windows Hello's wait, held back
-        with mock.patch.object(keytap_app, 'bring_up', lambda w: w.show()), \
-                mock.patch.object(keytap_app, 'QTimer', timer):
+        with mock.patch.object(keytap_app, 'bring_up', lambda w: w.show()):
             c.show_settings()
             window = c._windows['vault']
-            self.addCleanup(window.close)
+            self.addCleanup(lambda: shiboken6.isValid(window) and window.close())
             self.assertIsInstance(window, VaultWindow)
             page = window.settings_page
             c.show_settings()                               # again: the same page, wired once
             self.assertIs(window.settings_page, page)
             c.show_vault()                                  # only brings it up
             self.assertIs(window.settings_page, page)
-        timer.singleShot.assert_not_called()
+        app.processEvents()
+        c.unlock_in.assert_not_called()
         c.load_extras.assert_called()
         for leaving, quiet in ((False, True), (True, False)):     # the page says it, until it is left
             c.apply_hotkeys.reset_mock()
@@ -864,13 +905,12 @@ class SettingsPageTest(unittest.TestCase):
         window.close()
         # Settings opened over the lock screen before Windows Hello comes up: it stays away.
         c._windows = {}
-        with mock.patch.object(keytap_app, 'bring_up', lambda w: w.show()), \
-                mock.patch.object(keytap_app, 'QTimer', timer):
+        with mock.patch.object(keytap_app, 'bring_up', lambda w: w.show()):
             c.show_vault()
             self.addCleanup(c._windows['vault'].close)
             c.show_settings()
-        timer.singleShot.assert_called_once()
-        timer.singleShot.call_args.args[1]()
+        app.processEvents()
+        app.processEvents()
         c.unlock_in.assert_not_called()
 
 
@@ -1113,6 +1153,82 @@ class HotkeyReleaseTest(unittest.TestCase):
 
 
 class PickerSearchTest(unittest.TestCase):
+    def test_search_keeps_explicit_selection_even_beyond_the_old_cutoff(self):
+        from keytap.ui.picker import Picker
+        rows = [Login(str(i), f'Account {i:04}', 'member', 'sample') for i in range(1000)]
+        picker = Picker(rows, [], 'example.org', 'Always use this login')
+        self.addCleanup(picker.close)
+        self.assertEqual(picker.model.rowCount(), 1000)
+        picker.list.setCurrentIndex(picker.model.index(845, 0))
+        picker.search.setText('account 08')
+        self.assertEqual(picker.current().id, '845')
+        picker.search.clear()
+        self.assertEqual(picker.current().id, '845')
+        picker.remember.setChecked(True)
+        picker.search.setText('account 0910')
+        self.assertEqual(picker.current().id, '910')
+        self.assertFalse(picker.remember.isChecked())
+        picker.search.clear()
+        self.assertEqual(picker.current().id, '0')
+        picker.search.setText('missing')
+        self.assertIsNone(picker.current())
+        self.assertFalse(picker.fill_button.isEnabled())
+        self.assertFalse(picker.more_button.isEnabled())
+        self.assertFalse(picker.new_button.isHidden())
+        picker.clear_button.click()
+        self.assertEqual(picker.model.rowCount(), 1000)
+        self.assertEqual(picker.current().id, '0')
+
+    def test_actions_follow_selection_and_send_only_once(self):
+        from keytap.ui.picker import Picker
+        picker = Picker([Login('a', 'Alpha', 'name'), Login('b', 'Beta', 'name', 'pw', totp=SECRET)],
+                        [], 'example.org')
+        self.addCleanup(picker.close)
+        got = []
+        picker.chosen.connect(lambda login, what, remember: got.append((login.id, what)))
+        self.assertTrue(picker.code_button.isHidden())
+        self.assertFalse(picker.password_button.isEnabled())
+        picker._choose('copy_totp')
+        picker._choose('password')
+        self.assertEqual(got, [])
+        QTest.keyClick(picker.search, Qt.Key_Down)
+        self.assertFalse(picker.code_button.isHidden())
+        self.assertTrue(picker.password_button.isEnabled())
+        picker.code_button.click()
+        picker.fill_button.click()
+        self.assertEqual(got, [('b', 'totp')])
+
+    def test_search_stays_put_and_remembering_does_not_follow_a_different_login(self):
+        from keytap.ui.picker import Picker
+        picker = Picker(LOGINS, [], 'example.org', 'Always use this login', site_choice=True)
+        self.addCleanup(picker.close)
+        picker.show()
+        app.processEvents()
+        y = picker.search.y()
+        picker.whole_site.setChecked(True)
+        self.assertTrue(picker.remember.isChecked())
+        QTest.keyClick(picker.search, Qt.Key_Down)
+        self.assertFalse(picker.whole_site.isChecked())
+        self.assertFalse(picker.remember.isChecked())
+        picker.search.setText('no matches here')
+        app.processEvents()
+        self.assertEqual(picker.search.y(), y)
+        picker.clear_button.click()
+        app.processEvents()
+        self.assertEqual(picker.search.y(), y)
+
+    def test_enter_fills_the_selected_result_after_narrowing(self):
+        from keytap.ui.picker import Picker
+        picker = Picker(LOGINS, [], 'example.org')
+        self.addCleanup(picker.close)
+        chosen = []
+        picker.chosen.connect(lambda login, what, remember: chosen.append((login.id, what)))
+        picker.search.setText('steam')
+        QTest.keyClick(picker.search, Qt.Key_Down)
+        picker.search.setText('steam ')
+        QTest.keyClick(picker.search, Qt.Key_Return)
+        self.assertEqual(chosen, [('2', 'all')])
+
     # Searching "gmail.com" on Google's sign-in listed every login with a gmail.com username.
     MAIL = [
         Login('g', 'Google', 'me@gmail.com', 'pw', uris=('https://accounts.google.com',)),
@@ -1126,7 +1242,7 @@ class PickerSearchTest(unittest.TestCase):
         from keytap.ui.picker import Picker
         picker = Picker(self.MAIL, [], 'msedge.exe')
         picker.search.setText(query)
-        return sorted(picker.list.item(i).data(0x0100)[0].id for i in range(picker.list.count()))
+        return sorted(picker.model.index(i, 0).data(Qt.UserRole)[0].id for i in range(picker.model.rowCount()))
 
     def test_a_website_finds_its_logins(self):
         self.assertEqual(self.ids('gmail.com'), ['g', 'm', 'y'], "Google's names, and a login named Gmail")

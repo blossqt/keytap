@@ -15,7 +15,7 @@ class UnlockCard(Card):
     hello = Signal()                  # unlock with Windows Hello instead
 
     def __init__(self, title: str, detail: str = '', button: str = 'Unlock', hello: bool = False):
-        super().__init__(380)
+        super().__init__(380, quick=True)
         self.succeeded = False
         self._button_text = button
         self.header(title, detail)
