@@ -110,6 +110,23 @@ class SignInTests(unittest.TestCase):
                 self.assertEqual(c._just(self.window, self.page), 'a' if outcome == typer.DONE else '')
                 c.copy.assert_not_called()
 
+    def test_a_login_without_a_password_has_its_code_copied_after_the_username(self):
+        c = self.c
+        self.login = Login('a', 'Account', 'example', totp='test', uris=(self.page,))
+        c.logins = [self.login]
+        c.field = SimpleNamespace(window=self.window, kind='identifier', page=self.page)
+        c.fields.give_back = lambda window, done, page: done(True)
+        with (mock.patch.object(keytap.background, 'run') as job,
+              mock.patch.object(keytap.totp, 'code', return_value='123456')):
+            for typed_by_key in (False, True):
+                with self.subTest(typed_by_key=typed_by_key):
+                    c.copy.reset_mock()
+                    self.fill(Filled('nothing') if typed_by_key else Filled('filled', username=True, submitted='button'))
+                    if typed_by_key:
+                        job.call_args.args[1](typer.DONE, None)
+                    c.copy.assert_called_once_with('123456', 'verification code', quiet=True)
+                    self.assertIsNone(c._just_typed)
+
     def test_retry_recaptures_without_replaying_and_expires_on_lock_or_window_change(self):
         c = self.c
         c.fields.hold = mock.Mock()

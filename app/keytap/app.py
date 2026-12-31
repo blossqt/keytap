@@ -532,7 +532,7 @@ class Controller(QObject):
               and '{USERNAME}' in text.upper()):
             # The username now, the password on the next page - where this login is offered first.
             text = sequence.from_identifier_box(text)
-            first = True
+            first = bool(login.password)
         try:
             steps = sequence.compile(text, login, lambda: totp.code(login.totp))
         except (sequence.SequenceError, totp.TotpError) as error:

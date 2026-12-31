@@ -23,7 +23,7 @@ from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialogButtonBox,  # noqa: E402
                                QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-                               QTextEdit, QWidget)
+                               QStyle, QStyleOptionButton, QTextEdit, QWidget)
 
 app = QApplication.instance() or QApplication([])
 
@@ -1178,6 +1178,33 @@ class PickerSearchTest(unittest.TestCase):
         picker.clear_button.click()
         self.assertEqual(picker.model.rowCount(), 1000)
         self.assertEqual(picker.current().id, '0')
+
+    def test_a_mouse_click_leaves_the_keyboard_in_search(self):
+        from keytap.ui.picker import Picker
+        rows = [Login('a', 'Alpha', 'name', 'pw', uris=('https://alpha.example',)),
+                Login('b', 'Beta', 'name', 'pw', uris=('https://beta.example',))]
+        picker = Picker(rows, [], 'app.exe', 'Always use this login in app.exe', site_choice=True)
+        self.addCleanup(picker.close)
+        chosen = []
+        picker.chosen.connect(lambda login, action, remember: chosen.append((login.id, action, remember)))
+        picker.show()
+        picker.activateWindow()
+        app.processEvents()
+        self.assertIs(picker.focusWidget(), picker.search)
+        with mock.patch.object(picker, '_open_menu'):
+            for part in (picker.more_button, picker.remember, picker.whole_site):
+                spot = part.rect().center()
+                if part.isCheckable():
+                    # The box itself: beside the label, a click does nothing in Windows' style.
+                    option = QStyleOptionButton()
+                    part.initStyleOption(option)
+                    spot = part.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, part).center()
+                QTest.mouseClick(part, Qt.LeftButton, Qt.NoModifier, spot)
+                self.assertEqual(part.isChecked(), part.isCheckable(), part.text())
+                self.assertIs(picker.focusWidget(), picker.search, part.text())
+                self.assertTrue(part.focusPolicy() & Qt.TabFocus, 'still reached with Tab')
+        QTest.keyClick(picker.focusWidget(), Qt.Key_Return)
+        self.assertEqual(chosen, [('a', 'all', 'site')])
 
     def test_actions_follow_selection_and_send_only_once(self):
         from keytap.ui.picker import Picker
