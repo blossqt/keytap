@@ -51,8 +51,12 @@ marked **Similar** suggests a possible spelling. Successful fills can move
 an account higher within its search group until the vault locks. These
 suggestions never choose an account for automatic fill.
 
-After typing a login that has an authenticator key, Keytap copies its current
-verification code, ready to paste on the next screen, as Bitwarden does.
+On sites that ask for the username first, Keytap remembers the chosen
+account for up to five minutes in the same window and checks its saved
+website rules again on the password page. When the login has an
+authenticator key, Keytap copies the verification code after the password
+step. If a fill fails, **Choose again** checks the active field and opens
+the picker so you can review the account before trying again.
 
 ## The vault window
 

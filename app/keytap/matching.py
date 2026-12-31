@@ -496,7 +496,7 @@ def find(window, logins, links: dict[str, str], page: str = '', just: str = '') 
     for login in logins:
         for_page = bool(on_page) and any(address_matches(uri, kind, page, on_page) for uri, kind in _rules(login))
         linked = linked_id and login.id == linked_id or linked_sites and _sites(login) & linked_sites
-        if just and login.id == just:
+        if just and login.id == just and for_page:
             tie = JUST
         elif linked and (not on_page or for_page or login.id == chosen_here):
             tie = LINKED
