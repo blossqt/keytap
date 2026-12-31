@@ -23,7 +23,7 @@ from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QComboBox, QDialogButtonBox,  # noqa: E402
                                QKeySequenceEdit, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPushButton,
-                               QTextEdit, QWidget)
+                               QStyle, QStyleOptionButton, QTextEdit, QWidget)
 
 app = QApplication.instance() or QApplication([])
 
@@ -1193,11 +1193,16 @@ class PickerSearchTest(unittest.TestCase):
         self.assertIs(picker.focusWidget(), picker.search)
         with mock.patch.object(picker, '_open_menu'):
             for part in (picker.more_button, picker.remember, picker.whole_site):
-                QTest.mouseClick(part, Qt.LeftButton)
+                spot = part.rect().center()
+                if part.isCheckable():
+                    # The box itself: beside the label, a click does nothing in Windows' style.
+                    option = QStyleOptionButton()
+                    part.initStyleOption(option)
+                    spot = part.style().subElementRect(QStyle.SE_CheckBoxIndicator, option, part).center()
+                QTest.mouseClick(part, Qt.LeftButton, Qt.NoModifier, spot)
+                self.assertEqual(part.isChecked(), part.isCheckable(), part.text())
                 self.assertIs(picker.focusWidget(), picker.search, part.text())
                 self.assertTrue(part.focusPolicy() & Qt.TabFocus, 'still reached with Tab')
-        self.assertTrue(picker.remember.isChecked())
-        self.assertTrue(picker.whole_site.isChecked())
         QTest.keyClick(picker.focusWidget(), Qt.Key_Return)
         self.assertEqual(chosen, [('a', 'all', 'site')])
 
