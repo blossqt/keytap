@@ -223,6 +223,9 @@ class Picker(Card):
         self.more_button.setCursor(Qt.PointingHandCursor)
         self.more_button.clicked.connect(self._more)
         actions.addWidget(self.more_button)
+        # Reached with Tab, but a click leaves the keyboard in the search box, where Enter and the arrows work.
+        for part in (self.remember, self.whole_site, self.more_button):
+            part.setFocusPolicy(Qt.TabFocus)
         self.clear_button = QPushButton('Clear search')
         self.clear_button.clicked.connect(self._clear_search)
         self.clear_button.setCursor(Qt.PointingHandCursor)
