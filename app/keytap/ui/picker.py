@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QKeySequence, QSho
 from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLineEdit, QListView, QMenu, QPushButton,
                                QStyle, QStyledItemDelegate)
 
+from ..login_search import LoginIndex, website
 from ..matching import HINT, JUST, LINKED, PAGE, SITE, URI, main_site, saved_for, search_site, site_word
 from . import icons, theme
 from .card import Card
@@ -33,10 +34,12 @@ ACTIONS = (
 class _Logins(QAbstractListModel):
     """Keep the ranked logins in Python. Only visible rows need Qt data."""
 
-    def __init__(self, matches, parent):
+    def __init__(self, parent):
         super().__init__(parent)
         self.rows = []
-        self.strength = {m.login.id: m.strength for m in matches}
+        self.strength = {}
+        self.folders = {}
+        self.similar = False
 
     def replace(self, rows):
         self.beginResetModel()
@@ -53,7 +56,8 @@ class _Logins(QAbstractListModel):
         if role == Qt.UserRole:
             return login, self.strength.get(login.id, '')
         if role == Qt.AccessibleTextRole:
-            return f'{login.name} {login.username}'.strip()
+            folder = self.folders.get(login.folder_id, '')
+            return f'{login.name} {login.username} {folder}'.strip()
         return None
 
 
@@ -80,7 +84,7 @@ class _Delegate(QStyledItemDelegate):
         text, dim = (c.selected_text, c.selected_text) if selected else (c.text, c.dim)
 
         right = rect.right() - 10
-        tag = _TAGS.get(strength, '')
+        tag = 'Similar' if index.model().similar else _TAGS.get(strength, '')
         if tag:
             painter.setFont(theme.font(8, QFont.DemiBold))
             width = QFontMetrics(painter.font()).horizontalAdvance(tag) + 14
@@ -96,6 +100,12 @@ class _Delegate(QStyledItemDelegate):
             right -= 22
 
         left = rect.left() + 12
+        mark = icons.site_icon(login, 22, text) or icons.glyph('key', dim, 22)
+        painter.drawPixmap(left, rect.center().y() - 11, mark)
+        left += 34
+        if login.favorite:
+            painter.drawPixmap(right - 14, rect.center().y() - 7, icons.glyph('star', dim, 14))
+            right -= 20
         width = max(20, right - left)
         painter.setFont(theme.font(9.75, QFont.DemiBold))
         painter.setPen(text)
@@ -103,8 +113,15 @@ class _Delegate(QStyledItemDelegate):
         theme.draw_line(painter, QRect(left, rect.top() + 5, width, 19), Qt.AlignVCenter, name)
         painter.setFont(theme.font(9))
         painter.setPen(dim)
+        folder = index.model().folders.get(login.folder_id, '')
+        if folder:
+            metrics = QFontMetrics(painter.font())
+            folder = metrics.elidedText(folder, Qt.ElideRight, width // 3)
+            size = metrics.horizontalAdvance(folder)
+            theme.draw_line(painter, QRect(right - size, rect.top() + 23, size, 17), Qt.AlignVCenter, folder)
+            width -= size + 10
         detail = login.username or ('no username' if login.password else 'no username or password')
-        detail = QFontMetrics(painter.font()).elidedText(detail, Qt.ElideRight, width)
+        detail = QFontMetrics(painter.font()).elidedText(detail, Qt.ElideMiddle, width)
         theme.draw_line(painter, QRect(left, rect.top() + 23, width, 17), Qt.AlignVCenter, detail)
         painter.restore()
 
@@ -114,21 +131,18 @@ class Picker(Card):
     'login' (always this login) or 'site' (any login for its website)."""
     chosen = Signal(object, str, str)
     new_login = Signal()          # a login for this program or page is to be made instead
+    generator = Signal()
 
-    def __init__(self, logins, matches, target_label: str, remember_label: str = '', site_choice: bool = False):
+    def __init__(self, logins=None, matches=(), target_label: str = '', remember_label: str = '', site_choice: bool = False):
         super().__init__(460, quick=True)
-        self.model = _Logins(matches, self)
-        self._logins = [m.login for m in matches] + sorted(
-            (login for login in logins if login.id not in self.model.strength),
-            key=lambda login: (not login.favorite, login.name.lower(), login.username.lower()))
+        self.model = _Logins(self)
+        self._index = None
         self._selected = None  # An explicit choice, distinct from the first result of a search.
         self._action_login = None
         self._done = False
         self._menu_open = False
         self.body.setSpacing(12)
-        target = self.header('Choose a login', target_label)
-        target.setAccessibleName(target_label)
-        target.setText(target.fontMetrics().elidedText(target_label, Qt.ElideMiddle, 380))
+        self.target = self.header('Choose a login')
 
         search_row = QHBoxLayout()
         search_row.setSpacing(8)
@@ -157,7 +171,6 @@ class Picker(Card):
         self.list.setEditTriggers(QListView.NoEditTriggers)
         self.list.setItemDelegate(_Delegate(self.list))
         self.list.setMouseTracking(True)
-        self.list.setFixedHeight(ROW_HEIGHT * min(VISIBLE_ROWS, max(3, len(self._logins))) + 4)
         self.list.setVerticalScrollMode(QListView.ScrollPerPixel)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.list.setResizeMode(QListView.Adjust)
@@ -171,29 +184,23 @@ class Picker(Card):
         self.empty = theme.Label()
         self.empty.setProperty('role', 'dim')
         self.empty.setAlignment(Qt.AlignCenter)
-        self.empty.setFixedHeight(self.list.height())
         self.empty.setWordWrap(True)
         self.empty.hide()
         self.body.addWidget(self.empty)
         self.body.addStretch(1)  # Keep search in place when the options below disappear.
 
         self.remember = QCheckBox()
-        if remember_label:
-            self._label(self.remember, remember_label, 'Alt+A')
-        self.remember.setVisible(bool(remember_label))
         self.body.addWidget(self.remember)
-        if remember_label:
-            QShortcut(QKeySequence('Alt+A'), self, activated=self.remember.toggle)
+        QShortcut(QKeySequence('Alt+A'), self,
+                  activated=lambda: not self.remember.isHidden() and self.remember.toggle())
         # Or every login for the chosen one's website - other accounts there too.
-        self._site_choice = bool(remember_label) and site_choice
         self.whole_site = QCheckBox()
         self.whole_site.setVisible(False)
         self.whole_site.toggled.connect(lambda on: on and self.remember.setChecked(True))
         self.remember.toggled.connect(lambda on: on or self.whole_site.setChecked(False))
         self.body.addWidget(self.whole_site)
-        if self._site_choice:
-            QShortcut(QKeySequence('Alt+W'), self,
-                      activated=lambda: not self.whole_site.isHidden() and self.whole_site.toggle())
+        QShortcut(QKeySequence('Alt+W'), self,
+                  activated=lambda: not self.whole_site.isHidden() and self.whole_site.toggle())
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
@@ -211,7 +218,8 @@ class Picker(Card):
             button.clicked.connect(lambda checked=False, a=action: self._choose(a))
             actions.addWidget(button, int(action == 'all'))
         self.more_button = QPushButton('More')
-        self.more_button.setToolTip('Fill or copy a field')
+        self.more_button.setToolTip('Quick actions (Ctrl+K)')
+        self.more_button.setAccessibleName('Quick actions')
         self.more_button.setCursor(Qt.PointingHandCursor)
         self.more_button.clicked.connect(self._more)
         actions.addWidget(self.more_button)
@@ -221,6 +229,9 @@ class Picker(Card):
         actions.addWidget(self.clear_button)
         self.body.addLayout(actions)
         QShortcut(QKeySequence('Ctrl+N'), self, activated=self._new)
+        QShortcut(QKeySequence('Ctrl+K'), self, activated=self._more)
+        QShortcut(QKeySequence('Ctrl+G'), self, activated=self._generate)
+        QShortcut(QKeySequence('Ctrl+O'), self, activated=lambda: self._choose('website'))
 
         for action, _, keys in ACTIONS:
             if action and keys != 'Return':
@@ -229,6 +240,34 @@ class Picker(Card):
                                under=(0.6, 0.36))
         self._suite_read = theme.FLOWER_READ        # its glass, a little thicker for it
         self.list.selectionModel().currentChanged.connect(self._selected_row)
+        if logins is not None:
+            self.prepare(LoginIndex(logins), matches, target_label, remember_label, site_choice)
+
+    def prepare(self, index, matches, target_label, remember_label='', site_choice=False, *, uses=None, folders=None):
+        """Attach one snapshot to a fresh card. A used card is never pooled."""
+        if self._index is not None:
+            raise RuntimeError('This picker has already been used.')
+        self._index = index
+        self.model.strength = {m.login.id: m.strength for m in matches}
+        self._groups = {}
+        last, group = None, 0
+        for match in matches:
+            if match.strength != last:
+                group += 1
+                last = match.strength
+            self._groups[match.login.id] = group
+        self.model.folders = folders or {}
+        self._uses = uses or {}
+        self._logins = [m.login for m in matches]
+        self._logins.extend(login for login in index.ordered if login.id not in self.model.strength)
+        self.target.setAccessibleName(target_label)
+        self.target.setText(self.target.fontMetrics().elidedText(target_label, Qt.ElideMiddle, 380))
+        self.target.setVisible(bool(target_label))
+        self.list.setFixedHeight(ROW_HEIGHT * min(VISIBLE_ROWS, max(3, len(self._logins))) + 4)
+        self.empty.setFixedHeight(self.list.height())
+        self._site_choice = bool(remember_label) and site_choice
+        if remember_label:
+            self._label(self.remember, remember_label, 'Alt+A')
         self._refill()
 
     @staticmethod
@@ -270,9 +309,21 @@ class Picker(Card):
         return [login for login in self._logins if hit(login)]
 
     def _refill(self) -> None:
-        rows = self._rows(self.search.text())
-        if rows and rows == self.model.rows:
+        query = self.search.text().strip()
+        rows = self._rows(query)
+        similar = False
+        if query and not rows:
+            ids = self._index.similar(query.lower())
+            if ids:
+                similar = True
+                rows = [login for login in self._logins if login.id in ids]
+        if query and self._uses:
+            # Break ties within a match group. A frequent unrelated login cannot outrank this site.
+            rows.sort(key=lambda login: (self._groups.get(login.id, len(self._groups) + 1),
+                                         -self._uses.get(login.id, 0)))
+        if rows and rows == self.model.rows and similar == self.model.similar:
             return  # Same ordered logins, including the selected row and any partial scroll.
+        self.model.similar = similar
         selected = self._selected
         row = next((i for i, login in enumerate(rows) if login.id == selected), -1) if selected else -1
         self.model.replace(rows)
@@ -318,6 +369,8 @@ class Picker(Card):
 
     @staticmethod
     def _available(login, action):
+        if action == 'website':
+            return login is not None and website(login) is not None
         field = action.removeprefix('copy_')
         return login is not None and (field == 'all' or bool(getattr(login, field, None)))
 
@@ -326,18 +379,24 @@ class Picker(Card):
         if self._done or not self._available(login, action):
             return
         self._done = True
-        remember = '' if self.remember.isHidden() or not self.remember.isChecked() else \
+        remember = '' if action == 'website' or self.remember.isHidden() or not self.remember.isChecked() else \
             'site' if not self.whole_site.isHidden() and self.whole_site.isChecked() else 'login'
         self.hide()
         self.chosen.emit(login, action, remember)
         self.close()
 
     def _new(self) -> None:
+        self._leave_for(self.new_login)
+
+    def _generate(self) -> None:
+        self._leave_for(self.generator)
+
+    def _leave_for(self, requested) -> None:
         if self._done:
             return
         self._done = True
         self.hide()
-        self.new_login.emit()
+        requested.emit()
         self.close()
 
     def _menu(self, pos) -> None:
@@ -352,16 +411,23 @@ class Picker(Card):
 
     def _open_menu(self, point) -> None:
         login = self.current()
-        if login is None or self._done:
+        if self._done:
             return
         menu = QMenu(self)
-        for action, label, keys in ACTIONS:
+        for action, label, keys in (ACTIONS if login else ()):
             if action is None:
                 menu.addSeparator()
                 continue
             entry = menu.addAction(label, lambda a=action: self._choose(a))
             entry.setShortcut(QKeySequence(keys))
             entry.setEnabled(self._available(login, action))
+        if login:
+            menu.addSeparator()
+            open_site = menu.addAction('Open website', lambda: self._choose('website'))
+            open_site.setShortcut(QKeySequence('Ctrl+O'))
+            open_site.setEnabled(self._available(login, 'website'))
+        menu.addAction('Generate password', self._generate).setShortcut(QKeySequence('Ctrl+G'))
+        menu.addAction('New login', self._new).setShortcut(QKeySequence('Ctrl+N'))
         self._menu_open = True
         try:
             menu.exec(point)

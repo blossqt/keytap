@@ -189,7 +189,7 @@ class _Text(QTextEdit):
 
 
 def avatar(name: str, size: int, on_pink: bool = False, kind: int = LOGIN, quiet: bool = False) -> QPixmap:
-    """An item's stand-in for a website icon: a login's initial, or its kind's drawing, in the suite's
+    """Fallback when a site has no bundled icon: a login's initial, or its kind's drawing, in the suite's
     pink. Keytap fetches no icons, so no website learns what is in the vault. On a pink row it turns
     pale, to stand out; quiet, in a list row not chosen, it is grey, so the chosen row is the pink one.
     Kept once drawn: the list draws one for every row in sight, and a window being resized draws
@@ -388,7 +388,7 @@ class _ItemDelegate(QStyledItemDelegate):
         """Where in a row everything goes, its words cut to fit: what paint() draws."""
         rect = rect.adjusted(6, 2, -6, -2)
         text, dim = (c.selected_text, c.selected_text) if selected else (c.text, c.dim)
-        picture = avatar(item.name, 30, selected, item.type, quiet=True)
+        picture = icons.site_icon(item.login, 30, text) or avatar(item.name, 30, selected, item.type, quiet=True)
         right, middle = rect.right() - 10, rect.center().y()
         signs = []
         for wanted, name in ((item.reprompt, 'lock'), (item.favorite, 'star'), (bool(item.attachments), 'clip')):
@@ -548,7 +548,7 @@ class Details(QScrollArea):
         head = QHBoxLayout()
         head.setSpacing(16)
         picture = QLabel()
-        picture.setPixmap(avatar(item.name, 48, kind=item.type))
+        picture.setPixmap(icons.site_icon(item.login, 48, theme.colors().text) or avatar(item.name, 48, kind=item.type))
         head.addWidget(picture, 0, Qt.AlignTop)
         names = QVBoxLayout()
         names.setSpacing(16)                        # a serif title and the line under it: 16, as everywhere
@@ -1175,7 +1175,8 @@ class VaultWindow(QWidget):
                                               (keys.get('pick'), 'Choose a login to type')) if k]
         return ([('Anywhere', anywhere)] if anywhere else []) + [
             ('Choosing a login', [('Enter' if k == 'Return' else k, what) for a, what, k in ACTIONS if a] +
-             [('Ctrl+N', 'A new login')]),
+             [('Ctrl+K', 'Quick actions'), ('Ctrl+G', 'Generate password'), ('Ctrl+O', 'Open website'),
+              ('Ctrl+N', 'A new login')]),
             ('In the vault', [('Ctrl+F', 'Search'), ('Ctrl+U', 'Copy the username'), ('Ctrl+P', 'Copy the password'),
                               ('Ctrl+T', 'Copy the verification code'), ('Ctrl+N', 'A new item'),
                               ('Ctrl+E', 'Edit the item'), ('Del', 'Delete the item'), ('Ctrl+R', 'Sync'),

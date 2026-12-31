@@ -241,6 +241,10 @@ class InlineMenu(QWidget):
                 p.drawPixmap(int(left), int(rect.center().y() - 8),
                              icons.glyph('lock' if kind == 'unlock' else 'search', text, 16, 1.8))
                 left += 26
+            else:
+                p.drawPixmap(int(left), int(rect.center().y() - 9),
+                             icons.site_icon(login, 18, text) or icons.glyph('key', dim, 18))
+                left += 26
             if tag:
                 p.setFont(theme.font(8, QFont.DemiBold))
                 width = QFontMetrics(p.font()).horizontalAdvance(tag) + 12

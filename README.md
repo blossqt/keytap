@@ -43,6 +43,14 @@ history and cleared after 30 seconds). Tick **Always use this login in…**
 (Alt+A) and Keytap will not ask again for that program. (Not offered where
 Keytap always asks: see below.)
 
+Open **More** or press **Ctrl+K** for quick actions. **Ctrl+G** opens the
+password generator and **Ctrl+O** opens the selected login's saved website.
+The picker shows folders when available and uses bundled website icons
+without contacting any sites. If a name search finds no results, a row
+marked **Similar** suggests a possible spelling. Successful fills can move
+an account higher within its search group until the vault locks. These
+suggestions never choose an account for automatic fill.
+
 After typing a login that has an authenticator key, Keytap copies its current
 verification code, ready to paste on the next screen, as Bitwarden does.
 

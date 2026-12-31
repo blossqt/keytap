@@ -31,6 +31,7 @@ from . import (APP_NAME, __version__, background, focus, hello, items, matching,
 from .focus import FieldWatcher
 from .hotkeys import Hotkeys, SessionWatcher
 from .items import Item
+from .login_search import LoginIndex, website
 from .settings import Settings
 from .signins import PasskeySignIns, Relay
 from .suitetray import SuiteTray
@@ -117,6 +118,9 @@ class _HelloOnOpen(QObject):
 
 
 class Controller(QObject):
+    _spare_picker = None
+    _login_index = None
+    _uses = None
     _holding = None                # one target capture at a time, shared by hotkeys and field pop-ups
     _quitting = False              # quit() has begun
     _hotkeys_free = False          # let go for a hotkey box, or for good
@@ -218,13 +222,14 @@ class Controller(QObject):
             QTimer.singleShot(0, self.show_vault)
 
     def _warm_up(self) -> None:
-        """A picker made unseen, and dropped: the first card shown took three times as long as
-        the rest (0.4 s more after the hotkey), as Qt read its style sheets and fonts then. Not
-        while a game is in front: once it has gone."""
-        if theme.quiet_now():
-            QTimer.singleShot(WARM_AFTER, self._warm_up)
+        """Build one blank card off the hotkey path. Only a visible picker gets vault data."""
+        if self._quitting or self._spare_picker is not None:
             return
-        Picker([], [], '', '').deleteLater()
+        if theme.quiet_now():
+            QTimer.singleShot(WARM_AFTER, self, self._warm_up)
+            return
+        self._spare_picker = Picker()
+        self._spare_picker.ensurePolished()
 
     # ------------------------------------------------------------------ account state
 
@@ -375,13 +380,26 @@ class Controller(QObject):
         offered = not matching.unsure_place(window, page) and (not shared or window.title.strip())
         remember = f'Always use this login {"on" if site else "in"} {where}' if offered else ''
         # In a program (not on a web page, which is a website already): its website's logins, all of them.
-        picker = Picker(self.logins, matches, where, remember, site_choice=not site)
+        picker, self._spare_picker = self._spare_picker or Picker(), None
+        if self._login_index is None:
+            self._login_index = LoginIndex(self.logins)
+        picker.prepare(self._login_index, matches, where, remember, site_choice=not site,
+                       uses=self._uses, folders=self.folders)
         picker.chosen.connect(lambda login, what, keep: self._picked(window, login, what, keep, page))
         picker.new_login.connect(lambda: self.new_login_for(window, page))
+        picker.generator.connect(self.show_generator)
+        picker.closed.connect(lambda: QTimer.singleShot(0, self, self._warm_up))
         self._show_card(picker, window.hwnd)
 
     def _picked(self, window, login: Login, what: str, remember: str, page: str = '') -> None:
         """remember: '' (no), 'login' (always this login) or 'site' (any login for its website)."""
+        if not self.unlocked:
+            return
+        # A sync or edit may have replaced the selection while the card was visible.
+        current = next((item for item in self.logins if item.id == login.id), None)
+        if current != login:
+            self.toasts.show('Login changed', 'Choose the login again to use its latest details.')
+            return
         site = matching.main_site(login) if remember == 'site' else ''
         if remember and not matching.unsure_place(window, page):
             links = self.settings.links
@@ -401,6 +419,11 @@ class Controller(QObject):
 
     def _use(self, login: Login, what: str, window, page: str = '') -> None:
         if not self.unlocked:
+            return
+        if what == 'website':
+            url = website(login)
+            if not url or not QDesktopServices.openUrl(url):
+                self.toasts.show('Could not open the website', 'Check the saved address in the vault.', error=True)
             return
         if what in _COPY_LABELS:
             try:
@@ -518,6 +541,10 @@ class Controller(QObject):
         self.fields.give_back(window, given_back, page)
 
     def _typed(self, outcome, error, window, login: Login, copy_code: bool) -> None:
+        if outcome == typer.DONE and error is None and self.unlocked:
+            if getattr(self, '_uses', None) is None:
+                self._uses = {}
+            self._uses[login.id] = self._uses.get(login.id, 0) + 1
         if error is not None:
             self.toasts.show('Typing failed', str(error), error=True)
         elif outcome == typer.FOCUS_LOST:
@@ -717,6 +744,7 @@ class Controller(QObject):
             self._take_items(found)
         else:
             self.logins = found
+            self._login_index = LoginIndex(found)
             self.items = [Item.from_login(login) for login in found]
         self._check = check
         self._logins_key = logins_key
@@ -955,6 +983,7 @@ class Controller(QObject):
         self.items = found
         self.logins = [item.login for item in found if item.login is not None and not item.deleted
                        and not item.archived]
+        self._login_index = LoginIndex(self.logins)
 
     def _changed(self) -> None:
         """Something in the vault was made or changed here: everything that follows the vault, now."""
@@ -1206,6 +1235,9 @@ class Controller(QObject):
         """All that came of the vault, out of memory and away: locking, and quitting."""
         self._generation += 1           # an unlock still finishing, or an answer still to come, is dropped
         self._holding = None
+        self._uses = None
+        self._login_index = None
+        self._just_typed = None
         self.logins = None
         self.items = None
         self._drop_extras()

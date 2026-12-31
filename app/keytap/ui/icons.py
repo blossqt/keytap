@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QGuiApplication, QColor, QIcon, QPainter, QPixmap
+from functools import lru_cache
 
-from . import suiteicons
+from PySide6.QtCore import QByteArray, QRectF, Qt
+from PySide6.QtGui import QGuiApplication, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
+
+from ..matching import main_site
+from . import site_marks, suiteicons
 
 _SHAPES = suiteicons.SHAPES      # the suite's one set of line icons
 
@@ -17,6 +21,27 @@ def glyph(name: str, color: QColor | str, size: int = 20, width: float = suiteic
 
 def clear_cache() -> None:
     suiteicons.clear_cache()
+    _site_mark.cache_clear()
+
+
+def site_icon(login, size: int, ink: QColor) -> QPixmap | None:
+    """Only bundled artwork, selected by the saved domain. Never request a site's favicon."""
+    slug = site_marks.SITES.get(main_site(login)) if login is not None else None
+    return _site_mark(slug, size, ink.name()) if slug else None
+
+
+@lru_cache(maxsize=160)
+def _site_mark(slug: str, size: int, color: str) -> QPixmap:
+    # Cache only public icon IDs and rendering options, never logins or their URLs.
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+           f'<path fill="{color}" d="{site_marks.PATHS[slug]}"/></svg>')
+    pixmap = QPixmap(size * 2, size * 2)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    QSvgRenderer(QByteArray(svg.encode())).render(painter, QRectF(0, 0, size, size))
+    painter.end()
+    return pixmap
 
 
 # The icon follows the suite's shared shape, so it sits beside Homework Hub's,

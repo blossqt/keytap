@@ -6,6 +6,9 @@
 | Bitwarden CLI (bw-oss build) | GPL-3.0 | reading your Bitwarden vault |
 | comtypes | MIT | UI Automation, for spotting login boxes |
 | [Public Suffix List](https://publicsuffix.org/) | MPL-2.0 | telling which addresses are one website |
+| [Simple Icons 13.21.0](https://github.com/simple-icons/simple-icons/tree/13.21.0) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | selected SVG paths in `ui/site_marks.py` for offline website icons |
+
+The site marks identify saved websites. Trademarks belong to their respective owners.
 
 The Public Suffix List is in `public_suffix_list.dat`, in its source form, with
 its licence header: the list's rules unchanged, without the comments on each
