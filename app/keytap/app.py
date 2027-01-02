@@ -1789,6 +1789,8 @@ class Controller(QObject):
         if self._quitting:
             return
         self._quitting = True
+        if getattr(self, 'away_mode', None) is not None:
+            self.away_mode.stop()
         page = self._open_settings()
         if page is not None:
             page.commit()               # a box still being typed in
@@ -2038,6 +2040,12 @@ def self_test(argv: list[str]) -> int:
         Hotkeys()
         InlineMenu().grab()            # painted, never shown
         VaultWindow(sample_controller(sample)).grab()
+        from .ui.away import AwayPage, Service
+        from playwright.async_api import async_playwright  # noqa: F401
+        import segno  # noqa: F401
+        AwayPage(Service(app)).grab()
+        if not Path(__file__).with_name('away_agent.py').is_file():
+            raise RuntimeError('The Away Mode connector is missing.')
         # The editor and the generator: its word list came along, and an SSH key can be made.
         from . import generator, sshkey
         from .ui.editor import ItemEditor
@@ -2077,6 +2085,9 @@ def self_test(argv: list[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv if argv is None else argv)
+    if '--away' in argv:
+        from .ui.away import standalone
+        return standalone()
     suitelog.start(APP_NAME)          # a crash inside a call from Windows leaves its stack there
     if '--self-test' in argv:
         return self_test(argv)

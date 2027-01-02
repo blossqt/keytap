@@ -11,6 +11,56 @@ health report, and export and import. It never talks to Bitwarden's servers
 itself. It saves no passwords, except your master password sealed for Windows
 Hello if you turn that on.
 
+## Away Mode
+
+Open **Settings → Away Mode** or start Keytap with `--away` for the standalone window.
+It uses a separate Microsoft Edge profile for each agent name and HTTPS site on this
+Windows account. Access starts off. No Bitwarden session, autofill, passkeys or
+personal browser profile are handed to the connector.
+
+1. Choose **Codex** or **Claude** and enter the exact site origin, such as
+   `https://studio.example`. Choose **Open sign-in**. Sign in to a limited account
+   yourself in that Edge window. Do not turn on sync or save passwords. Close the
+   entire setup window. A site that expires its session will need you again.
+2. Add the **Agent connection** command in your agent's local stdio MCP settings.
+   It needs Python 3.10 or later. Set the command to `python` and use three arguments
+   in order: `-I`, the complete path to `away_agent.py` shown by Keytap, and the
+   chosen name. Use the same Windows user. Keep this agent process running.
+3. Set the time limit, then choose **Start pairing**. Ask the agent to call
+   `away_status` and show its code. Compare all ten characters in Keytap before
+   selecting **Pair agent**. The client supplies its name. The code and the
+   connected process identify the session, not the name alone.
+4. Ask the agent to call `away_read` and verify the expected account and site
+   before leaving. Use only trusted sites whose visible text the agent may read.
+   Treat page content as untrusted. Agent tools and chat histories can retain
+   returned text. Keytap keeps only the last 80 activity events in memory.
+5. Optionally select **Pair phone** when exactly one personal Android or iOS phone
+   is online on the same Tailscale account. Scan the temporary QR code privately.
+   Keep the page open to check pending actions. No push notifications are sent.
+   The page uses HTTP inside Tailscale and accepts only the selected phone address
+   and a random session key for decisions. Anyone with both can make decisions.
+   Close the page and disconnect the phone in Keytap when done.
+
+### What can run unattended
+
+The agent can read visible text and reference the returned controls. You can
+allow it to follow visible links on that same origin without asking. Even opening
+a link can change data. A button, search or other supported link requires a
+separate approval on the PC or paired phone within two minutes. Check the exact
+site and action. A page can mislabel a control. Decline unclear requests.
+There is no general form filler, script runner, download tool or credential API.
+The browser may load third-party resources and follow redirects. Keytap checks
+the top-level origin before returning content. This is not network isolation.
+
+One site and one connector are active at a time. Keep the computer awake and
+Keytap running. Locking Windows or the vault leaves the timed grant active.
+**Stop access**, expiry, quitting Keytap or disconnecting the MCP client ends
+access. To end the site's session too, reopen **Open sign-in** and sign out.
+Stopping cannot undo an action already sent. A fresh connection needs fresh
+pairing. An agent with unrestricted local shell, desktop or filesystem access
+can operate outside this connector. Use a separate Windows user for untrusted
+software. Do not grant it access to personal files or profiles.
+
 ## Installing
 
 Through [Hanami](https://github.com/blossqt/hanami), the suite's launcher:

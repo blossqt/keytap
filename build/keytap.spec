@@ -1,5 +1,6 @@
 # PyInstaller spec for Keytap - built by build_app.ps1
 import os
+from importlib.metadata import distribution
 
 project = os.path.abspath(os.path.join(SPECPATH, '..'))
 app_dir = os.path.join(project, 'app')
@@ -42,7 +43,12 @@ a = Analysis(
     binaries=qt_plugin_binaries,
     datas=[(os.path.join(app_dir, 'keytap', 'ui', 'blossom.bloom'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-Regular.ttf'), os.path.join('keytap', 'ui')), (os.path.join(app_dir, 'keytap', 'ui', 'GeistSerif-OFL.txt'), os.path.join('keytap', 'ui')),     # the windows' flower
            (os.path.join(app_dir, 'keytap', 'words.txt'), 'keytap'),           # the generator's passphrase words
-           (os.path.join(app_dir, 'keytap', 'public_suffix_list.dat'), 'keytap')],     # which hosts are one website
+           (os.path.join(app_dir, 'keytap', 'public_suffix_list.dat'), 'keytap'),
+           (os.path.join(app_dir, 'keytap', 'away_agent.py'), 'keytap'),
+           *[(str(dist.locate_file(path)), 'licenses/' + package)
+             for package in ('playwright', 'segno')
+             for dist in (distribution(package),)
+             for path in dist.files if str(path).endswith('.dist-info/licenses/LICENSE')]],
     hiddenimports=hiddenimports,
     hookspath=[],
     excludes=[

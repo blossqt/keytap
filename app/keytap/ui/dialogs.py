@@ -229,7 +229,7 @@ class SettingsDialog(QDialog):
     recording_changed = Signal()    # a hotkey box may have got or lost the keyboard
 
     PAGES = [('gear', 'General'), ('keyboard', 'Typing'), ('grid', 'Programs'), ('lock', 'Locking'),
-             ('key', 'Passkeys')]
+             ('key', 'Passkeys'), ('globe', 'Away Mode')]
     STATES = {'missing': "Bitwarden's command-line tool is missing", 'checking': 'Starting…',
               'unauthenticated': 'Not signed in to Bitwarden', 'locked': 'Locked', 'unlocked': 'Unlocked'}
 
@@ -485,6 +485,11 @@ class SettingsDialog(QDialog):
         layout.addWidget(box_frame)
         layout.addStretch(1)
         background.run(controller.passkey_status, self._show_passkeys)
+
+        from .away import AwayPage, service
+        layout = frame.add(*next(pages))
+        layout.addWidget(AwayPage(service(controller)))
+        layout.addStretch(1)
 
         bottom = QHBoxLayout()
         bottom.setSpacing(12)
