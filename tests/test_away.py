@@ -198,10 +198,10 @@ class Sessions(unittest.TestCase):
         self.assertFalse(s.active())
         self.assertTrue(page.qr.pixmap().isNull())
 
-    def connect(self):
+    def connect(self, name='Codex'):
         # Override the pipe only in the disposable test subprocess.
         src = Path(away_agent.__file__).read_text().replace(away_agent.PIPE, self.service.name)
-        proc = subprocess.Popen([sys.executable, '-I', '-u', '-c', src, 'Codex'], stdin=subprocess.PIPE,
+        proc = subprocess.Popen([sys.executable, '-I', '-u', '-c', src, name], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         def close():
@@ -233,6 +233,22 @@ class Sessions(unittest.TestCase):
         self.assertEqual(exchange('away_read')['result'], 'Fixture only')
         proc.stdin.close()
         wait(lambda: self.service.mode=='off')
+
+    def test_antigravity_and_custom_stdio_clients_can_pair_but_only_when_selected(self):
+        for name in ('Antigravity', 'Local Agent'):
+            with self.subTest(agent=name):
+                self.service.stop()
+                self.service.start(SITE, name, 15)
+                wrong, _ = self.connect('Claude')
+                self.assertIn('error', wrong('away_status'))
+                self.assertEqual(self.service.mode, 'pair')
+                call, proc = self.connect(name)
+                self.assertEqual(call('away_status')['pairing_code'], self.service.code)
+                self.assertFalse(self.service.active())
+                self.service.approve()
+                self.assertEqual(call('away_read')['result'], 'Fixture only')
+                proc.stdin.close()
+                wait(lambda: self.service.mode=='off')
 
 
 class PhoneTests(unittest.TestCase):

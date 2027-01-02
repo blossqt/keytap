@@ -11,7 +11,7 @@ import time
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer
 
-from .away_agent import PIPE, valid_query
+from .away_agent import PIPE, valid_agent, valid_query
 from .away_browser import Browser, Refused, origin
 
 
@@ -39,7 +39,7 @@ class Service(QObject):
         self.changed.emit()
 
     def start(self, url, agent, minutes, links=False):
-        if self.mode != 'off' or agent not in ('Codex', 'Claude') or minutes not in (15, 60, 240, 480):
+        if self.mode != 'off' or not valid_agent(agent) or minutes not in (15, 60, 240, 480):
             raise Refused('Check your access settings.')
         self.site, self.agent = origin(url, setup=True), agent
         self.closed = [w for w in self.closed if w.thread.is_alive()]
@@ -84,6 +84,13 @@ class Service(QObject):
             msg = json.loads(bytes(sock.readLine(4096)))
             if not isinstance(msg, dict) or sock.bytesAvailable():
                 raise ValueError
+            if self.mode == 'pair' and not self.code and msg.get('agent') != self.agent:
+                # A second installed client checking status must not cancel pairing.
+                self.reply({'error': 'Keytap is waiting for another agent.'})
+                self.client = None
+                sock.disconnectFromServer()
+                sock.deleteLater()
+                return
             result = self.handle(msg)
         except (ValueError, TypeError, RecursionError):
             self.stop('Invalid connector request')

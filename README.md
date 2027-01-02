@@ -18,11 +18,12 @@ It uses a separate Microsoft Edge profile for each agent name and HTTPS site on 
 Windows account. Access starts off. No Bitwarden session, autofill, passkeys or
 personal browser profile are handed to the connector.
 
-1. Choose **Codex** or **Claude** and enter the exact site origin, such as
+1. Choose an agent and enter the exact site origin, such as
    `https://studio.example`. Choose **Open sign-in**. Sign in to a limited account
    yourself in that Edge window. Do not turn on sync or save passwords. Close the
    entire setup window. A site that expires its session will need you again.
 2. Add the **Agent connection** command in your agent's local stdio MCP settings.
+   **Copy configuration** produces a snippet. Merge it into your existing configuration.
    It needs Python 3.10 or later. Set the command to `python` and use three arguments
    in order: `-I`, the complete path to `away_agent.py` shown by Keytap, and the
    chosen name. Use the same Windows user. Keep this agent process running.
@@ -40,6 +41,25 @@ personal browser profile are handed to the connector.
    The page uses HTTP inside Tailscale and accepts only the selected phone address
    and a random session key for decisions. Anyone with both can make decisions.
    Close the page and disconnect the phone in Keytap when done.
+
+### Finding agents
+
+Away Mode checks common installation filenames and the Windows search path
+when you open the page. **Scan agents** refreshes the list. The scan does not
+launch programs or read their settings. Codex and Claude are always choices.
+It also recognizes Antigravity, VS Code, Cursor, LM Studio, Windsurf, Gemini CLI
+and OpenCode. Detection does not prove that a client is ready or trusted.
+
+Use **Custom** for another local client that supports stdio MCP. For a local
+model, select its MCP client. Only the name is saved. Removing a custom name
+leaves the associated browser profile intact. Keytap separates profiles by
+site and name, so choose a distinct name for each client.
+
+For Antigravity, **Add to Antigravity** asks before adding a connector to
+`~/.gemini/config/mcp_config.json`. Reload the MCP servers in Antigravity.
+If that file has an incompatible entry or format, use the copied configuration
+to review the change yourself. Remove the connector in Antigravity to uninstall
+it. Adding a connector does not grant access to a site.
 
 ### What can run unattended
 

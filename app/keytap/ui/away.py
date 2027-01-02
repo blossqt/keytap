@@ -8,15 +8,16 @@ import subprocess
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QSettings
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QPushButton, QVBoxLayout, QWidget)
+                               QListWidget, QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-from .. import background
+from .. import away_clients, background
 from ..away import Service
 from ..away_browser import Refused, environment, origin, profile
 from . import icons, suitesettings as ui, theme
+from .suitetoast import ask
 
 
 def service(controller):
@@ -92,7 +93,26 @@ class AwayPage(QWidget):
         self.setup, box = ui.section('Dedicated Edge profile')
         layout.addWidget(self.setup)
         self.agent = _Choice()
-        self.agent.addItems(['Codex', 'Claude'])
+        self.agent.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.agent.setMinimumContentsLength(14)
+        self.agent.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.store = (QSettings(os.environ['KEYTAP_SETTINGS'], QSettings.IniFormat)
+                      if os.environ.get('KEYTAP_SETTINGS') else QSettings('Keytap', 'Keytap'))
+        self.saved = self.store.value('away/clients', [], type=list)
+        self.found = []
+        self.scanned = False
+        self.agent.addItems(away_clients.choices([], self.saved))
+        self.scan_button = button('Scan agents', self.scan)
+        self.scan_note = line()
+        self.scan_note.hide()
+        self.custom = QLineEdit()
+        self.custom.setMaxLength(40)
+        self.custom.setPlaceholderText('Local MCP client name')
+        self.custom.setAccessibleName('Agent name')
+        self.add_button = button('Add agent', self.add_agent)
+        self.remove_button = button('Remove from list', self.remove_agent)
+        self.custom.hide()
+        self.add_button.hide()
         self.site = QLineEdit()
         self.site.setPlaceholderText('https://studio.example')
         self.site.setMaxLength(270)
@@ -101,6 +121,20 @@ class AwayPage(QWidget):
             self.duration.addItem(title, value)
         form = ui.form()
         form.addRow('Agent', self.agent)
+        row = QHBoxLayout()
+        row.addWidget(self.scan_button)
+        row.addWidget(button('Custom…', self.toggle_custom))
+        row.addStretch()
+        form.addRow(row)
+        form.addRow(self.remove_button)
+        self.custom_box = QWidget()
+        row = QHBoxLayout(self.custom_box)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.custom)
+        row.addWidget(self.add_button)
+        self.custom_box.hide()
+        form.addRow(self.custom_box)
+        form.addRow(self.scan_note)
         form.addRow('Website', self.site)
         form.addRow('Access for', self.duration)
         box.addLayout(form)
@@ -121,6 +155,13 @@ class AwayPage(QWidget):
         self.command.setReadOnly(True)
         self.command.setAccessibleName('MCP server command')
         box.addWidget(self.command)
+        self.copy_config = button('Copy configuration', self.copy_setup)
+        self.register = button('Add to Antigravity…', self.register_antigravity)
+        box.addWidget(self.copy_config, 0, Qt.AlignLeft)
+        box.addWidget(self.register, 0, Qt.AlignLeft)
+        self.feedback = line()
+        self.feedback.hide()
+        box.addWidget(self.feedback)
         self.agent.currentTextChanged.connect(self.connector)
         self.connector()
         layout.addWidget(frame)
@@ -137,10 +178,103 @@ class AwayPage(QWidget):
         self.timer.timeout.connect(self.clock)
         self.refresh()
 
+    def reload_agents(self, selected):
+        agents = away_clients.choices(self.found, self.saved)
+        if self.service.mode != 'off' and self.service.agent not in agents:
+            agents.append(self.service.agent)
+        self.agent.blockSignals(True)
+        self.agent.clear()
+        self.agent.addItems(agents)
+        self.agent.setCurrentText(selected)
+        self.agent.blockSignals(False)
+        self.connector()
+
+    def scan(self):
+        from shiboken6 import isValid
+        if not self.scan_button.isEnabled():
+            return
+        self.scanned = True
+        self.scan_button.setEnabled(False)
+        self.scan_note.setText('Looking for installed agents…')
+        self.scan_note.show()
+
+        def done(found, error):
+            if not isValid(self):
+                return
+            self.scan_button.setEnabled(True)
+            if error:
+                self.scan_note.setText('Could not scan this PC. Add a custom agent.')
+                return
+            self.found = found
+            self.reload_agents(self.agent.currentText())
+            self.scan_note.setText(('Found ' + ', '.join(found) + '.') if found else
+                                   'No agents found. Add a custom agent.')
+
+        background.run(away_clients.scan, done)
+
+    def toggle_custom(self):
+        show = self.custom_box.isHidden()
+        self.custom_box.setVisible(show)
+        self.custom.setVisible(show)
+        self.add_button.setVisible(show)
+        if show:
+            self.custom.setFocus()
+
+    def add_agent(self):
+        try:
+            name = away_clients.canonical(self.custom.text())
+        except ValueError as error:
+            self.scan_note.setText(str(error))
+            self.scan_note.show()
+            return
+        name = next((n for n in self.saved if n.casefold() == name.casefold()), name)
+        if name not in (*self.saved, *self.found, *away_clients.DEFAULTS):
+            self.saved.append(name)
+            self.store.setValue('away/clients', self.saved)
+        self.reload_agents(name)
+        self.custom.clear()
+        self.custom_box.hide()
+        self.custom.hide()
+        self.add_button.hide()
+        self.scan_note.setText('Selected ' + name + '. Set up the connector below before pairing.')
+        self.scan_note.show()
+
+    def remove_agent(self):
+        self.saved.remove(self.agent.currentText())
+        self.store.setValue('away/clients', self.saved)
+        self.reload_agents('Codex')
+        self.scan_note.setText('Removed the custom name. The browser profile is unchanged.')
+        self.scan_note.show()
+
     def connector(self):
-        path = Path(__file__).resolve().parents[1] / 'away_agent.py'
-        self.command.setText(f'python -I "{path}" {self.agent.currentText()}')
+        name = self.agent.currentText()
+        self.remove_button.setVisible(name in self.saved and name not in self.found)
+        self.register.setVisible(name == 'Antigravity' and self.service.mode == 'off')
+        self.feedback.hide()
+        self.command.setText(subprocess.list2cmdline(away_clients.command(name)))
         self.command.setCursorPosition(0)
+
+    def copy_setup(self):
+        QApplication.clipboard().setText(away_clients.config(self.agent.currentText()))
+        self.feedback.setText('Copied. Merge this entry with your existing MCP configuration.')
+        self.feedback.show()
+
+    def register_antigravity(self):
+        if self.service.mode != 'off' or self.agent.currentText() != 'Antigravity':
+            return
+        if not ask(self, 'Add Keytap to Antigravity?',
+                   'Antigravity can start the local connector in all projects. Keytap will add one entry '
+                   'to your MCP configuration. Website access still requires pairing.', 'Add connector'):
+            return
+        try:
+            changed = away_clients.add_antigravity(away_clients.antigravity_config())
+            message = ('Added Keytap. Reload Antigravity’s MCP servers.' if changed else
+                       'The Keytap connector is already configured.')
+        except (OSError, ValueError, RecursionError):
+            message = ('Could not safely update Antigravity. Use Copy configuration and check '
+                       'the existing MCP entries.')
+        self.feedback.setText(message)
+        self.feedback.show()
 
     def selected(self):
         return origin(self.site.text().strip(), setup=True), self.agent.currentText()
@@ -214,6 +348,9 @@ class AwayPage(QWidget):
 
     def refresh(self):
         s = self.service
+        if s.mode != 'off' and self.agent.currentText() != s.agent:
+            self.reload_agents(s.agent)
+        self.register.setVisible(self.agent.currentText() == 'Antigravity' and s.mode == 'off')
         self.setup.setVisible(s.mode == 'off')
         self.stop.setVisible(s.mode != 'off')
         self.allow.setVisible(bool(s.code and s.mode == 'pair' or s.request))
@@ -257,6 +394,8 @@ class AwayPage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if not self.scanned:
+            self.scan()
         self.refresh()
 
     def hideEvent(self, event):

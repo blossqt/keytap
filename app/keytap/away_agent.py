@@ -1,5 +1,6 @@
 """Standalone stdio MCP connector for Keytap Away Mode. Python 3.10+, standard library only."""
 import json
+import re
 import secrets
 import sys
 
@@ -10,6 +11,12 @@ TOOLS = {
     'away_action': 'Use a returned link or request permission for one button or search. No credentials. '
                    'A pending request needs owner approval. Poll away_status, never retry automatically.',
 }
+
+
+def valid_agent(name):
+    """Names label profiles. The live pipe and owner pairing confer access."""
+    return (isinstance(name, str) and bool(re.fullmatch(r'[A-Za-z][A-Za-z0-9 _.-]{0,39}', name))
+            and not name.endswith((' ', '.')) and '  ' not in name)
 
 
 def valid_query(text):
@@ -78,8 +85,8 @@ class Client:
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2 or sys.argv[1] not in ('Codex', 'Claude'):
-        raise SystemExit('Use Codex or Claude as the connector name.')
+    if len(sys.argv) != 2 or not valid_agent(sys.argv[1]):
+        raise SystemExit('Use the agent name shown in Keytap as one argument.')
     client = Client(sys.argv[1])
     for line in sys.stdin.buffer:
         try:
