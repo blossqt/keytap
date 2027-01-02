@@ -16,14 +16,14 @@ keeps them the same); it uses only suitetheme.py, which is shared the same way.
 from __future__ import annotations
 
 
-from PySide6.QtCore import (QEasingCurve, QEvent, QModelIndex, QObject, QPersistentModelIndex, QPoint,
-                            QPropertyAnimation, QRect, QRectF, QSize, Qt, QVariantAnimation, Signal)
+from PySide6.QtCore import (QEasingCurve, QEvent, QItemSelectionModel, QModelIndex, QObject, QPersistentModelIndex,
+                            QPoint, QPropertyAnimation, QRect, QRectF, QSignalBlocker, QSize, Qt, QVariantAnimation,
+                            Signal)
 from PySide6.QtGui import (QColor, QFont, QIcon, QKeySequence, QLinearGradient, QPainter, QPaintEvent, QPen, QPixmap,
                            QShortcut)
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
-                               QLabel, QLayout,
-                               QScrollArea, QSizePolicy, QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLayout, QListWidget, QListWidgetItem, QScrollArea, QSizePolicy,
+                               QStackedWidget, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
 
 from . import suiteicons
 from . import suitetheme as theme
@@ -364,132 +364,121 @@ def scrolled(widget: QWidget) -> QScrollArea:
     area.setWidgetResizable(True)
     area.setFrameShape(QFrame.NoFrame)
     area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    area.setFocusPolicy(Qt.NoFocus)         # Tab goes to its controls, which bring it along: no stop that shows nowhere
     return area
 
 
-class Nav(QWidget):
-    """The pages down the left: a pill slides to the one chosen."""
+class _NavRows(QStyledItemDelegate):
+    """Keep the suite's painted icon and label on native, accessible list items."""
+
+    def sizeHint(self, option, index):
+        return QSize(10, Nav.ROW)
+
+    def paint(self, painter, option, index):
+        p, r = painter, QRectF(option.rect)
+        c = theme.colors()
+        selected = bool(option.state & QStyle.State_Selected)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        pill = r.adjusted(4, 2, -4, -2)
+        if not selected and option.state & QStyle.State_MouseOver:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(255, 255, 255, 14) if theme.is_dark() else QColor(0, 0, 0, 10))
+            p.drawRoundedRect(pill, 8, 8)
+        draw_mark(p, QRectF(r.left() + 18, r.top(), 24, r.height()), index.data(Qt.UserRole),
+                  QColor(theme.ink()) if selected else c.dim, 18)
+        p.setPen(c.text)
+        p.setFont(theme.font(BODY))
+        room = r.adjusted(50, 0, -8, 0)
+        title = p.fontMetrics().elidedText(index.data(), Qt.ElideRight, int(room.width()))
+        theme.draw_line(p, room, Qt.AlignLeft, title)
+        p.restore()
+
+
+class Nav(QListWidget):
+    """Use a single-selection list so assistive technology can enumerate and activate pages."""
 
     chosen = Signal(int)
     ROW = 40
 
     def __init__(self, items: list[tuple[str, str]] | None = None):
         super().__init__()
-        self._items = list(items or [])
-        self._current = 0
-        self._hover = -1
-        self._at = 0.0                  # where the pill is, in rows
-        self._moving = 0.0              # how far through a move it is, for its stretch
-        self._slide = None
+        self.setAccessibleName('Pages')
         self.setFixedWidth(196)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setStyleSheet('QListWidget { padding: 8px 4px; background: transparent; border: none; }')
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.setItemDelegate(_NavRows(self))
         self.setMouseTracking(True)
+        self.viewport().setAttribute(Qt.WA_Hover)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setCursor(Qt.PointingHandCursor)
+        _SidePill(self)
+        self.set_items(items or [], '')
+        self.currentRowChanged.connect(self._selected)
+
+    def _selected(self, index: int) -> None:
+        if index >= 0:
+            self.chosen.emit(index)
 
     def add(self, mark: str, title: str) -> None:
-        self._items.append((mark, title))
+        item = QListWidgetItem(title)
+        item.setData(Qt.UserRole, mark)
+        self.addItem(item)
+        if self.count() == 1:
+            # The caller has not yet attached the first page.
+            with QSignalBlocker(self):
+                self.setCurrentRow(0)
         self.updateGeometry()
-        self.update()
+
+    def set_items(self, items: list[tuple[str, str]], current_title: str) -> None:
+        """Replace a changing list (for example, Keyglow devices) without opening a page."""
+        with QSignalBlocker(self):
+            self.clear()
+            for mark, title in items:
+                self.add(mark, title)
+            titles = self.titles()
+            if titles:
+                self.setCurrentRow(titles.index(current_title) if current_title in titles else 0)
+        self.updateGeometry()
 
     def titles(self) -> list[str]:
-        return [title for _, title in self._items]
+        return [self.item(i).text() for i in range(self.count())]
 
     def sizeHint(self) -> QSize:
-        return QSize(196, self.ROW * len(self._items) + 16)
+        return QSize(196, self.ROW * self.count() + 16)
 
     def minimumSizeHint(self) -> QSize:
         return self.sizeHint()
 
     def current(self) -> int:
-        return self._current
+        return max(0, self.currentRow())
 
     def choose(self, index: int) -> None:
-        if not 0 <= index < len(self._items) or index == self._current:
-            return
-        start = self._at
-        self._current = index
-        self.chosen.emit(index)
-        theme.stop_animation(self._slide)
-        if not theme.motion_on():
-            self._at = float(index)
-            self.update()
-            return
-        slide = self._slide = QVariantAnimation(self)
-        slide.setEasingCurve(QEasingCurve.OutCubic)
-        slide.setDuration(theme.STEADY)
-        slide.setStartValue(start)
-        slide.setEndValue(float(index))
+        if 0 <= index < self.count() and index != self.currentRow():
+            self.setCurrentRow(index)
 
-        def step(value):
-            self._at = float(value)
-            span = abs(index - start) or 1
-            self._moving = min(1.0, max(0.0, abs(self._at - start) / span))
-            self.update()
-
-        def done():
-            self._moving = 0.0
-            self.update()
-        slide.valueChanged.connect(step)
-        slide.finished.connect(done)
-        theme.animate(slide)
-
-    def _row_at(self, y: float) -> int:
-        index = int((y - 8) // self.ROW)
-        return index if 0 <= index < len(self._items) else -1
-
-    def mousePressEvent(self, event):
-        index = self._row_at(event.position().y())
-        if index >= 0:
-            self.choose(index)
-
-    def mouseMoveEvent(self, event):
-        index = self._row_at(event.position().y())
-        if index != self._hover:
-            self._hover = index
-            self.update()
-
-    def leaveEvent(self, event):
-        self._hover = -1
-        self.update()
+    def selectionCommand(self, index, event=None):
+        # One page is always open. Ctrl-click and Ctrl+arrow must never leave
+        # a selection that disagrees with the visible page.
+        return QItemSelectionModel.ClearAndSelect if index.isValid() else QItemSelectionModel.NoUpdate
 
     def keyPressEvent(self, event):
-        if event.key() in (Qt.Key_Down, Qt.Key_Right):
-            self.choose(self._current + 1)
-        elif event.key() in (Qt.Key_Up, Qt.Key_Left):
-            self.choose(self._current - 1)
+        if event.key() == Qt.Key_Right:
+            self.choose(self.current() + 1)
+        elif event.key() == Qt.Key_Left:
+            self.choose(self.current() - 1)
         else:
             super().keyPressEvent(event)
 
-    def paintEvent(self, event):
-        c = theme.colors()
-        dark = theme.is_dark()
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        width = self.width() - 16
-        if 0 <= self._hover != self._current:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 14) if dark else QColor(0, 0, 0, 10))
-            p.drawRoundedRect(QRectF(8, 8 + self._hover * self.ROW + 2, width, self.ROW - 4), 8, 8)
-        pill = paint_pill(p, QRectF(8, 8 + self._at * self.ROW + 2, width, self.ROW - 4), self._moving)
-        asked = event.region()              # the flower under the window changes a part of it: only the marks and names there
-        body = theme.font(BODY)             # one weight: the pill shows the page chosen, and words don't shift
-        for index, (mark, title) in enumerate(self._items):
-            top = 8 + index * self.ROW
-            if asked.intersects(QRect(8 + 14, top, 24, self.ROW)):
-                draw_mark(p, QRectF(8 + 14, top, 24, self.ROW), mark,
-                          QColor(theme.ink()) if index == self._current else c.dim, 18)
-            if asked.intersects(QRect(8 + 46, top, width - 46, self.ROW)):
-                p.setPen(c.text)
-                p.setFont(body)
-                theme.draw_line(p, QRectF(8 + 46, top, width - 50, self.ROW), Qt.AlignLeft, title)
-        p.end()
 
-
-def paint_pill(p: QPainter, pill: QRectF, moving: float = 0.0) -> QRectF:
-    """The chosen row's pill: a soft chip with the pink bar at its left. Gives the rectangle it
-    filled. (moving is kept for callers; the pill no longer stretches.)"""
+def paint_pill(p: QPainter, pill: QRectF, moving: float = 0.0, keyed: bool = False) -> QRectF:
+    """The chosen row's pill: a soft chip with the pink bar at its left, pinker while the keyboard
+    is on the list (theme.KEYED). Gives the rectangle it filled. (moving is kept for callers; the
+    pill no longer stretches.)"""
     p.setPen(Qt.NoPen)
-    p.setBrush(theme.colors().chip)
+    p.setBrush(QColor(theme.keyed_face()) if keyed else theme.colors().chip)
     p.drawRoundedRect(pill, 8, 8)
     bar = QRectF(pill.left() + 1, pill.center().y() - 8, 3, 16)
     p.setBrush(QColor(theme.ink()))
@@ -656,7 +645,7 @@ class _SidePill(QObject):
                     moving = min(1.0, max(0.0, t))
                 p = QPainter(obj)
                 p.setRenderHint(QPainter.Antialiasing)
-                paint_pill(p, pill, moving)
+                paint_pill(p, pill, moving, bool(self.view.property(theme.KEYED)))
                 p.end()
         return False
 
@@ -845,6 +834,7 @@ class Segmented(QWidget):
             QPushButton#segment {{ background: transparent; border: none; border-radius: 8px; padding: 6px 14px;
                                    color: {c.dim.name()}; font-weight: 400; }}
             QPushButton#segment:checked {{ color: {c.text.name()}; font-weight: 500; }}
+            QPushButton#segment[keyed="true"] {{ background: {theme.keyed_face()}; color: {c.text.name()}; }}
             QPushButton#segment:disabled {{ color: {theme.css(c.border)}; }}
         """
 
@@ -1011,22 +1001,36 @@ def toast_card(card: QRectF, depth: int) -> QRectF:
     return card.adjusted(inset, 0, -inset, 0)
 
 
-class SettingsFrame:
+class _PagePicker(QComboBox):
+    """Wheel scrolling in compact settings must not switch the current page."""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+class SettingsFrame(QObject):
     """A settings window's layout: the app's logo and "Settings" above the pages down the left,
     the page chosen on the right - and, for a window whose settings are kept with OK, a row
-    under the pages for its buttons (footer)."""
+    under the pages for its buttons (footer). In a small window the pages are chosen from a box above
+    them instead of the list."""
+
+    GAP = 12
 
     def __init__(self, window: QWidget, logo: QPixmap, title: str = 'Settings'):
+        super().__init__(window)
         self.window = window
         window.setObjectName('settings')
         window.setFont(theme.font(BODY))       # its buttons and boxes the size of its words (Windows 11's 14 px)
-        window.setMinimumSize(800, 560)
+        window.setMinimumSize(560, 400)        # below what the list of pages needs, it is a box to choose from
         outer = QHBoxLayout(window)
         outer.setContentsMargins(12, 16, 20, 16)
-        outer.setSpacing(12)
+        outer.setSpacing(self.GAP)
         # The logo and pages on a pane of their own, as macOS Tahoe floats its sidebar: on clear
         # glass the pages' names read over whatever is behind the window.
         self.sidebar = QFrame()
+        # Its natural height decides when to collapse. It must not prevent the
+        # parent from shrinking far enough to trigger that transition.
+        self.sidebar.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Ignored)
         self.sidebar.setObjectName('sidebar')
         side = QVBoxLayout(self.sidebar)
         top = QHBoxLayout()
@@ -1048,31 +1052,68 @@ class SettingsFrame:
         side.setSpacing(max(0, 12 - extra))
         side.addLayout(top)
         self.nav = Nav()
+        self.nav.setAccessibleName(f'{title} pages')
         side.addWidget(self.nav)
         side.addStretch(1)
         self.side = side
         outer.addWidget(self.sidebar)
         right = QVBoxLayout()
         right.setSpacing(12)
+        self.compact_bar = QWidget()
+        row = QHBoxLayout(self.compact_bar)
+        row.setContentsMargins(4, 0, 4, 0)
+        row.setSpacing(12)
+        row.addWidget(heading(title, 17), 1)
+        self.picker = _PagePicker()
+        self.picker.setAccessibleName(f'{title} page')
+        self.picker.setMinimumSize(196, 34)
+        row.addWidget(self.picker)
+        self.compact_bar.hide()
+        right.addWidget(self.compact_bar)
         self.pages = theme.Pages()
         right.addWidget(self.pages, 1)
         self.right = right
         outer.addLayout(right, 1)
         self.nav.chosen.connect(self.pages.setCurrentIndex)
+        self.nav.chosen.connect(self.picker.setCurrentIndex)
+        self.picker.currentIndexChanged.connect(self.nav.choose)
+        self._compact = False
+        window.installEventFilter(self)
         theme.restyle(window, style)
         theme.on_restyle(self._restyled)
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Resize, QEvent.Show):
+            # The wrapper may be an embedded page, narrower than the top-level window.
+            area = self.window.contentsRect().marginsRemoved(self.window.layout().contentsMargins())
+            # A little before the pages stop fitting beside the list: past that the window could not shrink
+            fits = self.nav.width() + self.GAP + max(430, self.pages.minimumSizeHint().width()) + 24
+            compact = area.width() < fits or area.height() < self.sidebar.minimumSizeHint().height()
+            if compact != self._compact:
+                self._compact = compact
+                old, new = (self.nav, self.picker) if compact else (self.picker, self.nav)
+                transfer = old.hasFocus()
+                self.nav.setFocusProxy(self.picker if compact else None)
+                self.sidebar.setVisible(not compact)
+                self.compact_bar.setVisible(compact)
+                # The picker already names the current page. Keep its help text.
+                for title in self.pages.findChildren(_PageTitle):
+                    title.setVisible(not compact)
+                if transfer:
+                    new.setFocus(Qt.OtherFocusReason)
+        return False
 
     def add(self, mark: str, title: str, about: str = '', scroll: bool = True) -> QVBoxLayout:
         """A page, in the list and on the right: its layout, to fill with sections (and end with
         a stretch)."""
         widget, layout = page(title, about)
-        self.nav.add(mark, title)
-        self.pages.addWidget(scrolled(widget) if scroll else widget)
+        self.add_widget(mark, title, scrolled(widget) if scroll else widget)
         return layout
 
     def add_widget(self, mark: str, title: str, widget: QWidget) -> None:
         """A page made elsewhere, as it is."""
         self.nav.add(mark, title)
+        self.picker.addItem(title)
         self.pages.addWidget(widget)
 
     def footer(self, row: QLayout) -> None:
@@ -1115,6 +1156,7 @@ def style() -> str:
         QSlider::handle:horizontal {{ width: 16px; height: 16px; margin: -6px 0; border-radius: 8px;
                                       background: {theme.ACCENT}; border: 1px solid {theme.ink()}; }}
         QSlider::handle:horizontal:hover {{ background: {theme.ACCENT_HOVER}; }}
+        QSlider[keyed="true"]::handle:horizontal {{ background: {theme.ink()}; }}
         QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled {{
             background: {theme.css(c.border)}; border-color: {theme.css(c.border)}; }}
     """
